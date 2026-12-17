@@ -1,4 +1,4 @@
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, List, Tuple, Optional
 from datetime import datetime
 import calendar
 from bs4 import BeautifulSoup
@@ -200,6 +200,12 @@ class MarriottPlugin(ProviderPlugin):
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup.find_all(["script", "style", "noscript", "template", "head", "svg"]):
             tag.decompose()
+        # Exclude Marriott's Earned Rewards cards so Free Night Award / Nightly
+        # Upgrade Award expiry dates cannot be mistaken for points expiration.
+        for el in soup.find_all(attrs={"id": re.compile(r"^(?:earned-rewards|awardcard)$", re.IGNORECASE)}):
+            el.decompose()
+        for el in soup.find_all(attrs={"data-testid": "earnedRewards"}):
+            el.decompose()
 
         def _has_non_points_context(el) -> bool:
             curr = el
@@ -299,6 +305,189 @@ class MarriottPlugin(ProviderPlugin):
             return add_months(last_activity, 24)
 
         return None
+
+    @classmethod
+    def _parse_certificate_date(cls, text: str) -> Optional[str]:
+        """Parse an Earned Rewards item expiration date into ``YYYY-MM-DD``."""
+        if not text:
+            return None
+
+        # 1. English Month DD, YYYY (e.g. "Expires: Jan 15, 2027", "January 15, 2027")
+        m = re.search(
+            rf'\b({cls._MONTHS_PATTERN})\.?\s+(\d{{1,2}}),?\s+(20\d{{2}})\b',
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            month = cls._MONTHS_EN.get(m.group(1).lower())
+            if month:
+                try:
+                    return datetime(int(m.group(3)), month, int(m.group(2))).strftime("%Y-%m-%d")
+                except ValueError:
+                    pass
+
+        # 2. English / European DD Month YYYY (e.g. "15 Jan 2027", "15. Jan 2027", "15 Jan, 2027")
+        m = re.search(
+            rf'\b(\d{{1,2}})\.?\s+({cls._MONTHS_PATTERN})\.?,?\s+(20\d{{2}})\b',
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            month = cls._MONTHS_EN.get(m.group(2).lower())
+            if month:
+                try:
+                    return datetime(int(m.group(3)), month, int(m.group(1))).strftime("%Y-%m-%d")
+                except ValueError:
+                    pass
+
+        # 3. ISO / YYYY-first numeric: YYYY-MM-DD, YYYY.MM.DD, YYYY/MM/DD
+        m = re.search(r'\b(20\d{2})[-./](\d{1,2})[-./](\d{1,2})\b', text)
+        if m:
+            try:
+                return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+
+        # 4. Korean / CJK: YYYY년 M월 D일 or YYYY年M月D日
+        m = re.search(r'(20\d{2})\s*[년年]\s*(\d{1,2})\s*[월月]\s*(\d{1,2})\s*[일日]', text)
+        if m:
+            try:
+                return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+
+        # 5. US slash format: MM/DD/YYYY
+        m = re.search(r'\b(\d{1,2})/(\d{1,2})/(20\d{2})\b', text)
+        if m:
+            try:
+                return datetime(int(m.group(3)), int(m.group(1)), int(m.group(2))).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+
+        # 6. Fallback to explicit expiration text parser (handles Month YYYY, etc.)
+        parsed = cls._parse_explicit_expiration_text(text)
+        if parsed is not None:
+            return parsed.strftime("%Y-%m-%d")
+        return None
+
+    @classmethod
+    def _is_free_night_award_card(cls, card) -> bool:
+        """Identify the Free Night Awards card inside Marriott's Earned Rewards section."""
+        if card.find(class_="icon-free-night-certificates"):
+            return True
+        if card.find(class_="icon-suite-night-awards") or card.find(class_="icon-gift"):
+            return False
+        header = card.find(class_="card-header__headtext") or card.find(["h6", "h5", "h4"])
+        if header:
+            header_text = header.get_text(" ", strip=True)
+            if re.search(r'free\s*night|무료\s*숙박|無料宿泊|免费住宿', header_text, re.IGNORECASE):
+                return True
+        return False
+
+    def _parse_free_night_awards(self, html: str) -> List[Dict[str, Any]]:
+        """Extract active Free Night Awards from Marriott's activity page Earned Rewards section.
+
+        Marriott renders each award category inside ``#earned-rewards``
+        (``data-testid="earnedRewards"``) as an ``#awardcard`` whose Free Night
+        Awards variant carries ``.icon-free-night-certificates`` and one
+        ``.card-content__border`` / ``.item-container`` row per active award.
+        If the lazy-loaded ``InsideItem`` rows have not hydrated yet but the
+        card's count badge (``.black-circle-background``) reports active awards,
+        placeholder entries are emitted so the awards are not silently dropped.
+        """
+        if not html:
+            return []
+
+        soup = BeautifulSoup(html, "html.parser")
+        scope = (
+            soup.find(id="earned-rewards")
+            or soup.find(attrs={"data-testid": "earnedRewards"})
+            or soup.find(attrs={"data-component-name": "o-account-earnedRewards"})
+            or soup
+        )
+
+        cards = scope.find_all("div", id="awardcard")
+        if not cards:
+            cards = [
+                el for el in scope.find_all("div", class_="card")
+                if el.find(class_="card-header__icon") or el.find(class_="card-content")
+            ]
+
+        certificates: List[Dict[str, Any]] = []
+        for card in cards:
+            if not self._is_free_night_award_card(card):
+                continue
+
+            content = card.find(class_="card-content") or card
+            items = content.find_all("div", class_="item-container")
+
+            if items:
+                for item in items:
+                    left_el = item.find("div", class_="item-container__left")
+                    right_el = item.find("div", class_="item-container__right")
+
+                    name = ""
+                    if left_el:
+                        raw_parts = [
+                            re.sub(r'\s+', ' ', child.get_text(" ", strip=True)).strip()
+                            for child in left_el.find_all("div", recursive=False)
+                        ]
+                        parts = [p for p in raw_parts if p and p not in (":", "-", "|")]
+                        if len(parts) >= 2:
+                            label = parts[0].rstrip(": ").strip()
+                            desc = " ".join(parts[1:]).lstrip(": ").strip().rstrip(".")
+                            if label and desc and desc.lower() not in label.lower():
+                                name = f"{label}: {desc}"
+                            else:
+                                name = label or desc
+                        elif len(parts) == 1:
+                            name = parts[0].rstrip(": ").strip()
+                        else:
+                            flat = re.sub(r'\s+', ' ', left_el.get_text(" ", strip=True)).strip()
+                            flat = re.sub(r'\s*:\s*:\s*', ': ', flat).strip(": ")
+                            name = flat
+
+                    if not name:
+                        name = "Marriott Free Night Award"
+
+                    expiration_date = None
+                    if right_el:
+                        expiration_date = self._parse_certificate_date(
+                            right_el.get_text(" ", strip=True)
+                        )
+
+                    certificates.append({
+                        "name": name,
+                        "expiration_date": expiration_date,
+                        "details": {},
+                    })
+            else:
+                # Fallback when #awardcard rendered its count badge / border slots
+                # before InsideItem finished lazy-loading.
+                count = 0
+                badge = card.find("div", class_="black-circle-background")
+                if badge:
+                    digits = re.sub(r"[^\d]", "", badge.get_text(strip=True))
+                    if digits:
+                        count = int(digits)
+                if count <= 0:
+                    count = len(content.find_all("div", class_="card-content__border"))
+                for _ in range(min(count, 50)):
+                    certificates.append({
+                        "name": "Marriott Free Night Award",
+                        "expiration_date": None,
+                        "details": {},
+                    })
+
+        return certificates
+
+    def _wait_for_earned_rewards(self, sb) -> None:
+        """Wait briefly for Marriott's lazy-loaded InsideItem rows to hydrate."""
+        try:
+            if sb.is_element_present("#awardcard"):
+                sb.wait_for_element_present("#awardcard .item-container", timeout=6)
+        except Exception:
+            pass
 
     def _check_for_mfa(self, sb) -> bool:
         """Helper to detect if Marriott is presenting an MFA passcode/OTP challenge page."""
@@ -509,18 +698,20 @@ class MarriottPlugin(ProviderPlugin):
                 if self._check_for_mfa(sb):
                     raise InteractionRequiredError("Marriott Bonvoy requested a one-time passcode verification (MFA). Please run Interactive Login to resolve this.")
 
-                # Always navigate to activity page to extract the latest activity for expiration date
+                # Always navigate to activity page to extract the latest activity, expiration date, and Free Night Awards
                 activity_url = f"https://www.marriott.com{lang_prefix}/loyalty/myAccount/activity.mi"
                 sb.open(activity_url)
                 sb.sleep(6)
+                self._wait_for_earned_rewards(sb)
                 
                 if self._check_for_mfa(sb):
                     raise InteractionRequiredError("Marriott Bonvoy requested a one-time passcode verification (MFA). Please run Interactive Login to resolve this.")
                 
+                activity_html = sb.get_page_source()
+
                 # Update balance and status if we didn't get them from dashboard
                 if balance is None:
-                    dashboard_html = sb.get_page_source()
-                    balance, status = self._extract_from_datalayer(dashboard_html)
+                    balance, status = self._extract_from_datalayer(activity_html)
                     if balance is None:
                         # Final UI extraction fallback
                         points_selector = ".m-account-points, [data-testid='member-points'], [data-testid*='points-balance'], .points-value, .t-subtitle-xl"
@@ -531,7 +722,7 @@ class MarriottPlugin(ProviderPlugin):
                                 balance = int(clean_points)
                         except Exception:
                             with open("marriott_activity_dump.html", "w", encoding="utf-8") as f:
-                                f.write(sb.get_page_source())
+                                f.write(activity_html)
                             raise PluginError("Could not find points on activity page after login. Page source saved to marriott_activity_dump.html.")
                         
                         try:
@@ -542,10 +733,16 @@ class MarriottPlugin(ProviderPlugin):
 
                 # Extract Expiration Date (explicit "Expires ..." first, else 24 months from last activity)
                 expiration_date = self._extract_expiration_date(
-                    sb.get_page_source(), fallback_html=dashboard_html
+                    activity_html, fallback_html=dashboard_html
                 )
                 if expiration_date is not None:
                     result["expiration_date"] = expiration_date
+
+                # Extract active Free Night Awards from Earned Rewards
+                try:
+                    result["certificates"] = self._parse_free_night_awards(activity_html)
+                except Exception:
+                    pass
                 
                 if balance is not None: result["balance"] = balance
                 if status is not None: result["status"] = status
@@ -609,6 +806,7 @@ class MarriottPlugin(ProviderPlugin):
                 activity_url = f"https://www.marriott.com{lang_prefix}/loyalty/myAccount/activity.mi"
                 sb.open(activity_url)
                 sb.sleep(6)
+                self._wait_for_earned_rewards(sb)
 
                 activity_html = sb.get_page_source()
                 balance, status = self._extract_from_datalayer(activity_html)
@@ -638,6 +836,10 @@ class MarriottPlugin(ProviderPlugin):
                 )
                 if expiration_date is not None:
                     result["expiration_date"] = expiration_date
+                try:
+                    result["certificates"] = self._parse_free_night_awards(activity_html)
+                except Exception:
+                    pass
                 if status:
                     result["status"] = status
                 return result

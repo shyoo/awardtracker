@@ -82,13 +82,13 @@ Ask questions in plain English to plan trips, compare redemptions, and receive t
 * **United Airlines** (MileagePlus) — *includes automatic United Club One-time pass certificate recognition*
 * **Virgin Atlantic** (Flying Club)
 
-> ⚠️ **Voucher & Certificate Support**: Automatic scraping of vouchers, coupons, and certificates is currently supported for **Korean Air SKYPASS** and **United Airlines MileagePlus** (United Club One-time passes). Other programs display an informational notice on their account detail page.
+> ⚠️ **Voucher & Certificate Support**: Automatic scraping of vouchers, coupons, and certificates is currently supported for **Korean Air SKYPASS**, **United Airlines MileagePlus** (United Club One-time passes), **Hilton Honors** (Free Night Certificates), and **Marriott Bonvoy** (Free Night Awards). Other programs display an informational notice on their account detail page.
 
 ### 🏨 Hotels
 * **Caesars Rewards**
-* **Hilton Honors**
+* **Hilton Honors** — *includes automatic Free Night Certificate recognition*
 * **IHG One Rewards**
-* **Marriott Bonvoy**
+* **Marriott Bonvoy** — *includes automatic Free Night Award recognition*
 * **World of Hyatt**
 
 ### 🚗 Car Rentals
