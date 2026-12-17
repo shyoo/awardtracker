@@ -18,6 +18,7 @@ not as prose here. Do not improvise an ad-hoc release procedure.
 
 | Skill | What it does |
 | --- | --- |
+| [`/deploy`](.claude/skills/deploy/SKILL.md) | Builds the current checkout and installs it to this machine's default Windows or macOS location (with optional `--auto-kill` / `-AutoKill`). Never pushes or cuts a release. |
 | [`/push`](.claude/skills/push/SKILL.md) | Runs the full test suite, then pushes the current branch to `origin`. Never bumps the version, never cuts a release. |
 | [`/release`](.claude/skills/release/SKILL.md) | Tags an RC for Actions to build as a prerelease, or promotes the verified RC commit with a final tag that becomes **latest**. |
 

@@ -3334,6 +3334,268 @@ class TestAPIsAndPlugins(unittest.TestCase):
         # Verify that the activity page opened includes the "/ko" language prefix
         self.assertIn("https://www.marriott.com/ko/loyalty/myAccount/activity.mi", opened_urls)
 
+    def test_marriott_free_night_award_parsing(self):
+        plugin = plugin_manager.get_plugin('marriott')
+        self.assertIsNotNone(plugin)
+
+        # 1. Hydrated Earned Rewards section with Free Night Awards + Nightly Upgrade Awards
+        #    Modeled on Marriott's o-account-earnedRewards / AwardsCard / InsideItem DOM.
+        html_hydrated = """
+        <html><body>
+          <div class="d-none d-md-block">
+            <div data-testid="ui-library-Text">Expires Jun 2028</div>
+            <h3>45,000 Points</h3>
+          </div>
+          <div id="earned-rewards" data-testid="earnedRewards" data-component-name="o-account-earnedRewards">
+            <div class="container px-0">
+              <h2 class="earned-rewards__heading">Earned Rewards</h2>
+              <div class="row">
+                <div id="reward" class="col-md-6 w-100">
+                  <div id="awardcard">
+                    <div class="card open mb-3 overflow-hidden">
+                      <div class="card-header d-flex align-items-center justify-content-between">
+                        <div class="card-header__head">
+                          <span class="card-header__icon icon-free-night-certificates pr-3"></span>
+                          <h6 class="card-header__headtext mb-0 Free Night Awards">Free Night Awards</h6>
+                          <div class="black-circle-background">2</div>
+                        </div>
+                      </div>
+                      <div class="card-content overflow-hidden">
+                        <div class="card-content__border">
+                          <div class="item-container d-inline-block d-lg-flex">
+                            <div class="item-container__left">
+                              <div>Premier Free Night Award - 35K</div>
+                              <span class=""></span>
+                              <div></div>
+                              <div></div>
+                            </div>
+                            <div class="item-container__right">Expires: Jan 15, 2027</div>
+                          </div>
+                        </div>
+                        <div class="card-content__border">
+                          <div class="item-container d-inline-block d-lg-flex">
+                            <div class="item-container__left">
+                              <div>75 Night Annual Choice Benefit:  </div>
+                              <span class=""></span>
+                              <div>:</div>
+                              <div>Free Night up to 40,000 Points.</div>
+                            </div>
+                            <div class="item-container__right">Expires: Dec 31, 2027</div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="card-footer">
+                        <a href="/loyalty/redeem/free-night-award-redemption.mi">How to use Free Night Awards</a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div id="reward" class="col-md-6 w-100">
+                  <div id="awardcard">
+                    <div class="card open mb-3 overflow-hidden">
+                      <div class="card-header">
+                        <span class="card-header__icon icon-suite-night-awards pr-3"></span>
+                        <h6 class="card-header__headtext">Nightly Upgrade Awards</h6>
+                        <div class="black-circle-background">5</div>
+                      </div>
+                      <div class="card-content">
+                        <div class="card-content__border">
+                          <div class="item-container">
+                            <div class="item-container__left">
+                              <div>Nightly Upgrade Awards</div>
+                              <span class="icon-dot"></span>
+                              <div></div>
+                              <div>5 Nights</div>
+                            </div>
+                            <div class="item-container__right">Expires: Dec 31, 2026</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </body></html>
+        """
+        certs = plugin._parse_free_night_awards(html_hydrated)
+        self.assertEqual(len(certs), 2)
+        self.assertEqual(certs[0]["name"], "Premier Free Night Award - 35K")
+        self.assertEqual(certs[0]["expiration_date"], "2027-01-15")
+        self.assertEqual(certs[1]["name"], "75 Night Annual Choice Benefit: Free Night up to 40,000 Points")
+        self.assertEqual(certs[1]["expiration_date"], "2027-12-31")
+
+        # Points expiration must still read the points block (Jun 2028), never the award expiry (Jan 2027)
+        self.assertEqual(plugin._extract_expiration_date(html_hydrated), datetime(2028, 6, 30))
+
+        # 2. Earned Rewards certificate expiry must not leak into points expiration when no points expiry exists
+        html_awards_only = """
+        <html><body>
+          <div id="earned-rewards" data-testid="earnedRewards">
+            <div id="awardcard">
+              <div class="card open">
+                <div class="card-header">
+                  <span class="card-header__icon icon-free-night-certificates"></span>
+                  <h6 class="card-header__headtext">Free Night Awards</h6>
+                  <div class="black-circle-background">1</div>
+                </div>
+                <div class="card-content">
+                  <div class="card-content__border">
+                    <div class="item-container">
+                      <div class="item-container__left"><div>Annual Benefit</div></div>
+                      <div class="item-container__right">Expires: Jan 15, 2027</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </body></html>
+        """
+        self.assertIsNone(plugin._extract_expiration_date(html_awards_only))
+
+        # 3. Korean & European localized expiration dates inside Free Night Awards
+        html_locales = """
+        <div id="earned-rewards" data-testid="earnedRewards">
+          <div id="awardcard">
+            <div class="card open">
+              <div class="card-header">
+                <span class="card-header__icon icon-free-night-certificates"></span>
+                <h6 class="card-header__headtext">무료 숙박 어워드</h6>
+                <div class="black-circle-background">2</div>
+              </div>
+              <div class="card-content">
+                <div class="card-content__border">
+                  <div class="item-container">
+                    <div class="item-container__left"><div>무료 숙박권 (35,000 포인트)</div></div>
+                    <div class="item-container__right">만료: 2027년 3월 5일</div>
+                  </div>
+                </div>
+                <div class="card-content__border">
+                  <div class="item-container">
+                    <div class="item-container__left"><div>Credit Card Award</div></div>
+                    <div class="item-container__right">Expires: 15 Aug 2027</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        """
+        certs_loc = plugin._parse_free_night_awards(html_locales)
+        self.assertEqual(len(certs_loc), 2)
+        self.assertEqual(certs_loc[0]["name"], "무료 숙박권 (35,000 포인트)")
+        self.assertEqual(certs_loc[0]["expiration_date"], "2027-03-05")
+        self.assertEqual(certs_loc[1]["expiration_date"], "2027-08-15")
+
+        # 4. Unhydrated fallback (count badge + empty card-content__border before InsideItem loads)
+        html_unhydrated = """
+        <div id="earned-rewards" data-testid="earnedRewards">
+          <div id="reward">
+            <div id="awardcard">
+              <div class="card open">
+                <div class="card-header">
+                  <span class="card-header__icon icon-free-night-certificates"></span>
+                  <h6 class="card-header__headtext">Free Night Awards</h6>
+                  <div class="black-circle-background">1</div>
+                </div>
+                <div class="card-content">
+                  <div class="card-content__border"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        """
+        certs_fallback = plugin._parse_free_night_awards(html_unhydrated)
+        self.assertEqual(certs_fallback, [{"name": "Marriott Free Night Award", "expiration_date": None, "details": {}}])
+
+        # 5. No Earned Rewards section -> empty list
+        self.assertEqual(plugin._parse_free_night_awards("<html><body>No awards</body></html>"), [])
+
+    def test_marriott_fetch_data_populates_certificates(self):
+        from unittest.mock import patch, MagicMock
+        plugin = plugin_manager.get_plugin('marriott')
+
+        mock_sb = MagicMock()
+        current_url = ["https://www.marriott.com/loyalty/myAccount/default.mi"]
+        mock_sb.get_current_url.side_effect = lambda: current_url[0]
+        mock_sb.is_element_visible.return_value = False
+        mock_sb.is_element_present.return_value = True
+
+        def open_side_effect(url):
+            current_url[0] = url
+        mock_sb.open.side_effect = open_side_effect
+
+        activity_html = """
+        <html>
+          <script>var dataLayer = {"mr_prof_points_balance":"55000","mr_prof_rewards_level":"Silver Elite"};</script>
+          <body>
+            <div class="d-none d-md-block">
+              <div data-testid="ui-library-Text">Expires Jun 2028</div>
+              <h3>55,000 Points</h3>
+            </div>
+            <div id="earned-rewards" data-testid="earnedRewards">
+              <div id="awardcard">
+                <div class="card open">
+                  <div class="card-header">
+                    <span class="card-header__icon icon-free-night-certificates"></span>
+                    <h6 class="card-header__headtext">Free Night Awards</h6>
+                    <div class="black-circle-background">1</div>
+                  </div>
+                  <div class="card-content">
+                    <div class="card-content__border">
+                      <div class="item-container">
+                        <div class="item-container__left"><div>Free Night Award - 35K</div></div>
+                        <div class="item-container__right">Expires: Nov 20, 2027</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </body>
+        </html>
+        """
+        dashboard_html = '<html><script>var dataLayer = {"mr_prof_points_balance":"55000","mr_prof_rewards_level":"Silver Elite"};</script></html>'
+        mock_sb.get_page_source.side_effect = lambda: activity_html if "activity.mi" in current_url[0] else dashboard_html
+
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_sb
+        with patch('plugins.marriott.SB', return_value=mock_ctx):
+            result = plugin.fetch_data("member@example.com", "secret")
+
+        self.assertEqual(result["balance"], 55000)
+        self.assertEqual(result["status"], "Silver Elite")
+        self.assertEqual(result["expiration_date"], datetime(2028, 6, 30))
+        self.assertEqual(len(result["certificates"]), 1)
+        self.assertEqual(result["certificates"][0]["name"], "Free Night Award - 35K")
+        self.assertEqual(result["certificates"][0]["expiration_date"], "2027-11-20")
+        mock_sb.wait_for_element_present.assert_called_with("#awardcard .item-container", timeout=6)
+
+    def test_marriott_account_detail_hides_scraping_not_supported_banner(self):
+        provider = Provider(name="Marriott Bonvoy", plugin_name="marriott", enabled=True)
+        db.session.add(provider)
+        db.session.commit()
+
+        account = Account(
+            provider_id=provider.id,
+            person_id=self.person.id,
+            username="member@example.com",
+            password_encrypted="encrypted_pwd",
+            balance=25000,
+            status="Silver Elite",
+            last_fetch_status="SUCCESS",
+        )
+        db.session.add(account)
+        db.session.commit()
+
+        res = self.client.get(f"/accounts/{account.id}")
+        self.assertEqual(res.status_code, 200)
+        html = res.data.decode("utf-8")
+        self.assertNotIn("Scraping Not Supported for Marriott Bonvoy", html)
+
     def test_national_extraction(self):
         plugin = plugin_manager.get_plugin('national')
         self.assertIsNotNone(plugin)
