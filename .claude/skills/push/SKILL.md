@@ -5,7 +5,7 @@ description: >-
   remote ("push", "push to remote", "push the branch"). It runs the full test
   suite first and refuses to push if anything fails. It deliberately does NOT
   bump the version, write release notes, build binaries, or create a release —
-  use the deploy skill for that.
+  use the release skill for that.
 ---
 
 # /push — test, then push the branch
