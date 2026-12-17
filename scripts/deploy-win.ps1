@@ -83,6 +83,22 @@ function Resolve-DefaultInstallDir {
     return (Join-Path $env:ProgramFiles 'AwardTracker')
 }
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $bytes = $sha.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($bytes) -replace '-', '')
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Test-DirectoryWritable {
     param([string]$Path)
     try {
@@ -182,7 +198,7 @@ if (-not (Test-Path -LiteralPath $SourceExe)) {
 }
 
 $TargetExe = Join-Path $InstallDir 'awardtracker.exe'
-$SourceHash = (Get-FileHash -LiteralPath $SourceExe -Algorithm SHA256).Hash
+$SourceHash = Get-Sha256Hex -Path $SourceExe
 
 # 3. Check write permission to the installation directory.
 $CanWrite = Test-DirectoryWritable -Path $InstallDir
@@ -240,7 +256,7 @@ foreach ($extra in @('LICENSE', 'NOTICE')) {
 }
 
 # 5. Verify deployed executable matches the built binary.
-$TargetHash = (Get-FileHash -LiteralPath $TargetExe -Algorithm SHA256).Hash
+$TargetHash = Get-Sha256Hex -Path $TargetExe
 if ($TargetHash -ne $SourceHash) {
     Write-Error "Verification failed: SHA256 mismatch after copy ($TargetHash != $SourceHash)."
     Exit 1
