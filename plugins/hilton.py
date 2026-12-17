@@ -5,7 +5,7 @@ from bs4 import BeautifulSoup
 
 from .base import PluginError, InteractionRequiredError, add_months
 from .browser_plugin import BrowserPlugin
-from .parsing import extract_latest_date
+from .parsing import extract_latest_activity_date
 
 
 class HiltonHonorsPlugin(BrowserPlugin):
@@ -47,8 +47,8 @@ class HiltonHonorsPlugin(BrowserPlugin):
     def get_expiration_policy_description(self, status: str = None) -> str:
         return "Points expire after 24 months of inactivity. Any earning or redemption transaction extends them."
 
-    def _extract_last_activity_date(self, html: str) -> Optional[datetime]:
-        return extract_latest_date(html)
+    def _extract_last_activity_date(self, html: str, today: Optional[datetime] = None) -> Optional[datetime]:
+        return extract_latest_activity_date(html, today=today)
 
     def _extract_data(self, sb) -> Tuple[Optional[int], Optional[str], Optional[datetime]]:
         """Extracts points balance, status, and last activity date from the Hilton DOM."""

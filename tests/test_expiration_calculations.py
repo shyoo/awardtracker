@@ -145,9 +145,12 @@ class TestExpirationCalculations(unittest.TestCase):
 
 class TestMarriottExpirationParsing(unittest.TestCase):
     """
-    Tests for Marriott expiration date extraction.
-    Asserts older behavior which relies on harvesting recent activity dates
-    rather than parsing explicit expiration notice text.
+    Tests for Marriott expiration date extraction (Issue #84):
+    1. Explicit expiration notices (e.g. "Expires Jun 2028", "Expires Jun 24, 2028",
+       Korean "만료" text) take priority over inferred activity dates.
+    2. Fallback activity-date inference scopes to qualifying activity records and
+       ignores scripts, HTML attributes/URLs (like "Book Again" links), and
+       non-activity metadata (like "Member Since").
     """
 
     def _get_plugin(self):
@@ -157,7 +160,7 @@ class TestMarriottExpirationParsing(unittest.TestCase):
         return MarriottPlugin()
 
     def test_explicit_english_expiration_notice(self):
-        """Under older code, explicit text is not parsed; instead, max harvested activity date (2025-06-01) is used."""
+        """Explicit English expiry sentence takes priority over activity dates."""
         plugin = self._get_plugin()
         html = """
         <html><body>
@@ -167,11 +170,10 @@ class TestMarriottExpirationParsing(unittest.TestCase):
         </body></html>
         """
         result = plugin._extract_expiration_date(html)
-        self.assertIsNotNone(result)
-        self.assertEqual(result, datetime(2027, 6, 1))
+        self.assertEqual(result, datetime(2027, 1, 15))
 
     def test_explicit_english_iso_expiration(self):
-        """Future expiration date in text (2029-08-20) is ignored; only past activity date (2024-08-19) is used."""
+        """Explicit English ISO expiry takes priority over past activity date."""
         plugin = self._get_plugin()
         html = """
         <html><body>
@@ -180,11 +182,10 @@ class TestMarriottExpirationParsing(unittest.TestCase):
         </body></html>
         """
         result = plugin._extract_expiration_date(html)
-        self.assertIsNotNone(result)
-        self.assertEqual(result, datetime(2026, 8, 19))
+        self.assertEqual(result, datetime(2029, 8, 20))
 
     def test_explicit_korean_expiration_notice(self):
-        """Under older code, future date (2027-03-10) is ignored; only past date (2025-03-09) is used."""
+        """Explicit Korean 만료 notice takes priority over activity dates."""
         plugin = self._get_plugin()
         html = """
         <html><body>
@@ -193,46 +194,310 @@ class TestMarriottExpirationParsing(unittest.TestCase):
         </body></html>
         """
         result = plugin._extract_expiration_date(html)
-        self.assertIsNotNone(result)
-        self.assertEqual(result, datetime(2027, 3, 9))
+        self.assertEqual(result, datetime(2027, 3, 10))
+
+    def test_explicit_marriott_ui_library_expires_month_year(self):
+        """Exact Marriott DOM snippet from Issue #84: 'Expires Jun 2028' next to points."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div class="member-info">Member Since Sep 2016</div>
+          <div class="award-card">
+            <h4>Free Night Award</h4>
+            <div>Expires Dec 2026</div>
+          </div>
+          <div class="d-none d-md-block">
+            <div data-component-name="a-ui-library-Text" data-testid="ui-library-Text" class="t-font-xs t-font-alt-xs m-0">
+              Expires Jun 2028
+            </div>
+            <h3 data-component-name="a-ui-library-Heading" data-testid="ui-library-Heading" class="t-subtitle-xl d-none d-md-block mb-0 my-1">
+              45,200 Points
+            </h3>
+            <div class="d-flex">
+              <a href="https://marriott.pxf.io/c/123/456/789?fromDate=2026-12-14">Buy Points</a>
+            </div>
+          </div>
+          <table class="activity">
+            <tr><td>2026-11-03</td><td>Hotel Stay Bonus</td><td>+1,500</td></tr>
+          </table>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
+        self.assertEqual(result, datetime(2028, 6, 30))
+
+    def test_explicit_marriott_formats(self):
+        """Various explicit Marriott expiration wording formats."""
+        from plugins.marriott import MarriottPlugin
+
+        self.assertEqual(
+            MarriottPlugin.extract_marriott_expiration("<div>Expires Jun 24, 2028</div>"),
+            datetime(2028, 6, 24),
+        )
+        self.assertEqual(
+            MarriottPlugin.extract_marriott_expiration("<div>Expires on Jun 24, 2028</div>"),
+            datetime(2028, 6, 24),
+        )
+        self.assertEqual(
+            MarriottPlugin.extract_marriott_expiration("<div>Expiring December 2029</div>"),
+            datetime(2029, 12, 31),
+        )
+        self.assertEqual(
+            MarriottPlugin.extract_marriott_expiration("<div>2028년 6월 만료</div>"),
+            datetime(2028, 6, 30),
+        )
+        self.assertIsNone(
+            MarriottPlugin.extract_marriott_expiration("<div>Member Since Sep 2016</div>"),
+        )
+
+    def test_raw_html_script_expires_does_not_trigger_expired(self):
+        """JS/cookie 'expires' metadata in raw HTML must not produce a fake expired date."""
+        plugin = self._get_plugin()
+        html = """
+        <html><head>
+          <script>
+            var cookiePolicy = {"expires": "2020-01-01", "expirationDate": "2024-05-01"};
+          </script>
+        </head><body>
+          <div class="d-none d-md-block">
+            <div data-testid="ui-library-Text">Expires Jun 2028</div>
+            <h3>12,000 Points</h3>
+          </div>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
+        self.assertEqual(result, datetime(2028, 6, 30))
+
+    def test_fallback_html_dashboard_explicit_expiry_takes_priority(self):
+        """Explicit expiry on dashboard (default.mi) takes priority when activity page lacks it."""
+        plugin = self._get_plugin()
+        dashboard_html = """
+        <html><body>
+          <div class="d-none d-md-block">
+            <div data-testid="ui-library-Text">Expires Jun 2028</div>
+            <h3>30,000 Points</h3>
+          </div>
+        </body></html>
+        """
+        activity_html = """
+        <html><body>
+          <table class="activity">
+            <tr><td>2026-11-03</td><td>Hotel stay</td><td>+2,000 Points</td></tr>
+          </table>
+          <a href="https://www.marriott.com/reservation/availabilitySearch.mi?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(
+            activity_html, today=datetime(2026, 12, 14), fallback_html=dashboard_html
+        )
+        self.assertEqual(result, datetime(2028, 6, 30))
 
     def test_noisy_page_without_explicit_expiry_uses_transaction_dates(self):
         """
-        No explicit expiry sentence. Dates near transaction keywords
-        are used; the most recent such date wins.
+        No explicit expiry sentence. Qualifying transaction records are used
+        while JS build dates and 'Book Again' URLs are ignored.
         """
         plugin = self._get_plugin()
         html = (
             "<html><head>"
-            "<script>var cacheBust = '2024-06-10';</script>"
+            "<script>var cacheBust = '2026-12-14';</script>"
             "</head><body>"
             "<table class='activity'>"
-            "<tr><td>2025-01-20</td><td>Bonus earned at hotel stay</td><td>+500</td></tr>"
+            "<tr><td>2026-11-03</td><td>Bonus earned at hotel stay</td><td>+500</td></tr>"
             "<tr><td>2024-11-05</td><td>Redeem award night</td><td>-10000</td></tr>"
             "</table>"
+            "<a href='https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15'>Book Again</a>"
             "</body></html>"
         )
-        result = plugin._extract_expiration_date(html)
-        self.assertIsNotNone(result)
-        self.assertEqual(result, datetime(2027, 1, 20))
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
+        self.assertEqual(result, datetime(2028, 11, 3))
+
+    def test_non_points_award_expiry_falls_back_to_activity_date(self):
+        """Free Night Award or offer 'Expires ...' must not shadow activity-inferred expiry."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div class="award-card">
+            <h4>Free Night Award</h4>
+            <div>Expires Dec 2026</div>
+          </div>
+          <div class="promo-banner">Offer expires Jan 15, 2027</div>
+          <table class="activity">
+            <tr><td>2026-11-03</td><td>Hotel Stay Bonus</td><td>+1,500</td></tr>
+          </table>
+          <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
+        self.assertEqual(result, datetime(2028, 11, 3))
 
     def test_noisy_page_only_js_dates_returns_none(self):
         """
-        Under older code, all dates <= today are harvested, including JS build date (2025-06-25).
+        Page with only JS/metadata dates and 'Member since' must return None
+        rather than a wrong expiration derived from build/booking timestamps.
         """
         plugin = self._get_plugin()
         html = """
         <html><head>
           <script>
-            var config = { buildDate: "2025-06-25", version: "2025-06-24" };
+            var config = { buildDate: "2026-12-14", version: "2026-12-13" };
           </script>
         </head><body>
           <div class="account">Member since 2020-03-01</div>
+          <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book a Stay</a>
           <p>No activity on record.</p>
         </body></html>
         """
-        result = plugin._extract_expiration_date(html)
-        self.assertEqual(result, datetime(2027, 6, 25))
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
+        self.assertIsNone(result)
+
+
+class TestHiltonAndParsingActivityDates(unittest.TestCase):
+    """Regression tests for Issue #84 comment #7722173627 (Hilton & parsing.py)."""
+
+    def test_extract_latest_date_ignores_urls_attributes_and_scripts(self):
+        from plugins.parsing import extract_latest_date
+
+        today = datetime(2026, 12, 14)
+        html = """
+        <html>
+          <head>
+            <script>var state = {"arrivalDate": "2026-12-14", "departureDate": "2026-12-15"};</script>
+            <style>/* generated 2026-12-14 */</style>
+          </head>
+          <body>
+            <!-- build 2026-12-14 -->
+            <div>Checkout: Nov 3, 2026</div>
+            <a href="https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=SFO&arrivalDate=2026-12-14&departureDate=2026-12-15">
+              Book Again
+            </a>
+          </body>
+        </html>
+        """
+        self.assertEqual(extract_latest_date(html, today=today), datetime(2026, 11, 3))
+
+    def test_extract_latest_date_handles_ranges_and_rejects_false_positives(self):
+        from plugins.parsing import extract_latest_date
+
+        today = datetime(2026, 12, 14)
+        # Same-month range extracts checkout date (Nov 3, 2026)
+        self.assertEqual(
+            extract_latest_date("<div>Nov 1 - 3, 2026</div>", today=today),
+            datetime(2026, 11, 3),
+        )
+        # Separate block elements must not combine "may" + "2026"
+        self.assertIsNone(
+            extract_latest_date("<p>Points may</p><p>2026 terms apply</p>", today=today),
+        )
+        # Word suffix + year must not match month name; numeric IDs must not match YYYY-MM
+        self.assertIsNone(
+            extract_latest_date("<p>dismay 2026 Confirmation 2026-081234</p>", today=today),
+        )
+
+    def test_hilton_book_again_url_does_not_override_last_activity(self):
+        """Exact Issue #84 comment #7722173627 scenario for Hilton."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html>
+          <head>
+            <script id="__NEXT_DATA__" type="application/json">
+              {"generatedAt":"2026-12-14","defaultArrival":"2026-12-14","defaultDeparture":"2026-12-15"}
+            </script>
+          </head>
+          <body>
+            <header>
+              <p>Updated Dec 14, 2026</p>
+            </header>
+            <div class="osc-nav-drawer">
+              <p>Diamond Status</p>
+              <p>85,000 Points total</p>
+              <p>Member since May 2019</p>
+            </div>
+            <main>
+              <div class="banner">
+                Earn Double Points on stays booked between Dec 1, 2026 and Dec 31, 2026. Learn more.
+              </div>
+              <section>
+                <h2>Past Stays</h2>
+                <p>Showing activity from Dec 14, 2025 - Dec 14, 2026</p>
+                <ul>
+                  <li class="py-4 border-b">
+                    <h3>Hilton Garden Inn</h3>
+                    <p>Nov 1 - Nov 3, 2026</p>
+                    <p>+8,400 Points</p>
+                    <a href="https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=SFOGI&arrivalDate=2026-12-14&departureDate=2026-12-15">
+                      Book Again
+                    </a>
+                  </li>
+                  <li class="py-4 border-b">
+                    <h3>Hilton Downtown</h3>
+                    <p>Dec 10 - Dec 12, 2026</p>
+                    <p>Canceled</p>
+                    <p>0 Points</p>
+                  </li>
+                </ul>
+              </section>
+            </main>
+            <footer>© 2026 Hilton. Terms updated Dec 14, 2026.</footer>
+          </body>
+        </html>
+        """
+        last_activity = plugin._extract_last_activity_date(html, today=today)
+        self.assertEqual(last_activity, datetime(2026, 11, 3))
+        exp = plugin.calculate_expiration(85000, "Diamond", last_activity)
+        self.assertEqual(exp, datetime(2028, 11, 3))
+
+    def test_hilton_empty_activity_with_booking_urls_returns_none(self):
+        """Empty Hilton activity page with scripts/URLs must return None (Expiry at Risk)."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html>
+          <head><script>var now = "2026-12-14";</script></head>
+          <body>
+            <div class="osc-nav-drawer">
+              <p>Member Status</p>
+              <p>5,000 Points total</p>
+            </div>
+            <main>
+              <div class="activity-section">
+                <h2>Account Activity</h2>
+                <p>Showing activity from Dec 14, 2025 - Dec 14, 2026</p>
+                <div class="no-activity-message">You have no account activity in the last 12 months.</div>
+                <a href="https://www.hilton.com/en/book/?arrivalDate=2026-12-14&departureDate=2026-12-15">Book a Stay</a>
+              </div>
+            </main>
+            <footer>© 2026 Hilton</footer>
+          </body>
+        </html>
+        """
+        self.assertIsNone(plugin._extract_last_activity_date(html, today=today))
+
+    def test_hilton_promotion_bonus_activity_is_still_counted(self):
+        """A qualifying 'Promotion Bonus' activity row must not be excluded as a promo banner."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html><body>
+          <section>
+            <h2>Points Activity</h2>
+            <ul>
+              <li>
+                <span>Nov 3, 2026</span>
+                <span>Q3 Double Points Promotion Bonus</span>
+                <span>+2,500 Points</span>
+              </li>
+            </ul>
+          </section>
+        </body></html>
+        """
+        self.assertEqual(plugin._extract_last_activity_date(html, today=today), datetime(2026, 11, 3))
 
 
 class TestFormatTimeRemaining(unittest.TestCase):

@@ -1851,12 +1851,18 @@ class TestAPIsAndPlugins(unittest.TestCase):
             def get_page_source(self):
                 return self.html
 
+        # Build future fixture dates relative to today because ANA's parser
+        # discards dates already in the past.
+        future_year = datetime.now().year + 1
+        unrelated_year = datetime.now().year + 2
+        detailed_label, detailed_iso = _months_from_today(14)
+
         # 1. Scraped specific date format
-        html_scraped = "<html><body><div>Your miles will expire on 2026/11/30.</div></body></html>"
+        html_scraped = f"<html><body><div>Your miles will expire on {future_year}/11/30.</div></body></html>"
         mock_sb = MockSB(html_scraped)
         result = {"balance": 1000, "status": "Member", "expiration_date": None}
         plugin._fetch_expiration(mock_sb, result)
-        self.assertEqual(result["expiration_date"], "2026-11-30T00:00:00Z")
+        self.assertEqual(result["expiration_date"], f"{future_year}-11-30T00:00:00Z")
 
         # 2. Fallback default 36 months calculation
         mock_sb_empty = MockSB("<html></html>")
@@ -1867,28 +1873,28 @@ class TestAPIsAndPlugins(unittest.TestCase):
 
         # 3. Balance <= 0 should set expiration_date to None
         result_zero_bal = {"balance": 0, "status": "Member", "expiration_date": None}
-        html_zero = "<html><body><div>Your miles will expire on 2026/11/30.</div></body></html>"
+        html_zero = f"<html><body><div>Your miles will expire on {future_year}/11/30.</div></body></html>"
         mock_sb_zero = MockSB(html_zero)
         plugin._fetch_expiration(mock_sb_zero, result_zero_bal)
         self.assertIsNone(result_zero_bal["expiration_date"])
 
         # 4. Dates without expiration keywords in parent hierarchy should be ignored
         result_unrelated_date = {"balance": 100, "status": "Member", "expiration_date": None}
-        html_unrelated = "<html><body><div>Transaction posted on 2029/05/15</div></body></html>"
+        html_unrelated = f"<html><body><div>Transaction posted on {unrelated_year}/05/15</div></body></html>"
         mock_sb_unrelated = MockSB(html_unrelated)
         plugin._fetch_expiration(mock_sb_unrelated, result_unrelated_date)
         self.assertIsNotNone(result_unrelated_date["expiration_date"])
-        self.assertNotEqual(result_unrelated_date["expiration_date"], "2029-05-15T00:00:00Z")
+        self.assertNotEqual(result_unrelated_date["expiration_date"], f"{unrelated_year}-05-15T00:00:00Z")
 
         # 5. Test detailed page navigation success and Month, Year parsing
-        html_detailed = "<html><body><div>Your miles will expire on Jan, 2029.</div></body></html>"
+        html_detailed = f"<html><body><div>Your miles will expire on {detailed_label}.</div></body></html>"
         urls_to_html = {
             "https://stmt.cam.ana.co.jp/psz/amcj/jsp/renew/mile/referenceDetail_e.jsp": html_detailed
         }
         mock_sb_detailed = MockSB("", urls_to_html)
         result_detailed = {"balance": 1000, "status": "Member", "expiration_date": None}
         plugin._fetch_expiration(mock_sb_detailed, result_detailed)
-        self.assertEqual(result_detailed["expiration_date"], "2029-01-31T00:00:00Z")
+        self.assertEqual(result_detailed["expiration_date"], detailed_iso)
         self.assertIn("https://stmt.cam.ana.co.jp/psz/amcj/jsp/renew/mile/referenceDetail_e.jsp", mock_sb_detailed.opened_urls)
 
         # 6. Test fallback to summary page and column mileage filtering.
