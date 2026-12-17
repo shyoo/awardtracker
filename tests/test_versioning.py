@@ -30,3 +30,10 @@ def test_version_file_is_offline_fallback(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr("core.versioning.subprocess.run", fail_git)
     assert resolve_version(repo_dir=tmp_path, bundle_dir=tmp_path, env={}) == "1.3.10"
+
+
+def test_local_dev_build_metadata_not_flagged_older_than_base_release():
+    from services.updater import is_newer_version
+
+    assert not is_newer_version("1.4.4", "1.4.4+1.g990a786")
+    assert is_newer_version("1.4.5", "1.4.4+1.g990a786")

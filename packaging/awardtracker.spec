@@ -1,11 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import sys
 
 block_cipher = None
 
 # This spec lives in packaging/; every source path is anchored to the repository root.
 ROOT = os.path.dirname(SPECPATH)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from core.versioning import resolve_version
+
+# Materialize the build version (AT_RELEASE_VERSION, git describe, or version.txt)
+# into PyInstaller's workpath so local builds carry the real checkout version
+# instead of the stale checked-in version.txt without dirtying git.
+build_version = resolve_version(repo_dir=ROOT)
+os.makedirs(workpath, exist_ok=True)
+build_version_file = os.path.join(workpath, 'version.txt')
+with open(build_version_file, 'w', encoding='utf-8') as _vf:
+    _vf.write(build_version + '\n')
 
 # Include necessary static files, templates, migrations, default valuations, and dynamic plugins
 added_files = [
@@ -16,11 +30,10 @@ added_files = [
         ('plugins', 'plugins'),
         ('valuations.default.json', '.'),
         ('settings.default.json', '.'),
-        ('version.txt', '.'),
         ('LICENSE', '.'),
         ('NOTICE', '.'),
     ]
-]
+] + [(build_version_file, '.')]
 
 a = Analysis(
     [os.path.join(ROOT, 'main.py')],
