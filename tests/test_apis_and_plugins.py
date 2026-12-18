@@ -908,9 +908,9 @@ class TestAPIsAndPlugins(unittest.TestCase):
 
     def test_issue_115_hilton_expiry_at_risk(self):
         """
-        Tests Issue #115: When a Hilton account has non-zero points, no exemption,
-        and no activity records in the last 12 months, the dashboard and account detail
-        pages must display 'Expiry at Risk' instead of 'Never Expires'.
+        Tests Issue #115 & #84: When a Hilton account has non-zero points, no exemption,
+        and no extracted activity date, the dashboard and account detail pages must display
+        'Data not available (expiry can be at risk)' instead of 'Never Expires'.
         """
         plugin = plugin_manager.get_plugin('hilton')
         self.assertIsNotNone(plugin)
@@ -960,7 +960,10 @@ class TestAPIsAndPlugins(unittest.TestCase):
             has_exemption=False,
             last_fetch_status="SUCCESS"
         )
-        account_at_risk.expiration_meta = {"at_risk": True, "reason": "No activity recorded in the last 12 months"}
+        account_at_risk.expiration_meta = {
+            "at_risk": True,
+            "reason": "Activity date unavailable (no activity in the last 12 months or page could not be parsed)"
+        }
         db.session.add(account_at_risk)
         db.session.commit()
 
@@ -968,15 +971,15 @@ class TestAPIsAndPlugins(unittest.TestCase):
         res = self.client.get('/')
         self.assertEqual(res.status_code, 200)
         dash_html = res.data.decode()
-        self.assertIn("Expiry at Risk", dash_html)
+        self.assertIn("Data not available (expiry can be at risk)", dash_html)
         self.assertIn("5,000", dash_html)
 
         # Check Account Detail rendering
         res_detail = self.client.get(f'/accounts/{account_at_risk.id}')
         self.assertEqual(res_detail.status_code, 200)
         detail_html = res_detail.data.decode()
-        self.assertIn("Expiry at Risk", detail_html)
-        self.assertIn("No activity in 12+ mos", detail_html)
+        self.assertIn("Data not available (expiry can be at risk)", detail_html)
+        self.assertNotIn("Never Expires", detail_html)
 
         # 2. Account with credit card exemption -> should display Never Expires (Exempt)
         account_exempt = Account(
@@ -997,9 +1000,9 @@ class TestAPIsAndPlugins(unittest.TestCase):
         self.assertEqual(res_exempt.status_code, 200)
         exempt_html = res_exempt.data.decode()
         self.assertIn("Never Expires (Exempt)", exempt_html)
-        self.assertNotIn("Expiry at Risk", exempt_html)
+        self.assertNotIn("Data not available", exempt_html)
 
-        # 3. Account with 0 balance -> should NOT show Expiry at Risk
+        # 3. Account with 0 balance -> should NOT show at-risk or data unavailable
         account_zero = Account(
             provider_id=provider_hilton.id,
             person_id=self.person.id,
@@ -1017,7 +1020,7 @@ class TestAPIsAndPlugins(unittest.TestCase):
         res_zero = self.client.get(f'/accounts/{account_zero.id}')
         self.assertEqual(res_zero.status_code, 200)
         zero_html = res_zero.data.decode()
-        self.assertNotIn("Expiry at Risk", zero_html)
+        self.assertNotIn("Data not available", zero_html)
 
     def test_american_status_extraction(self):
         plugin = plugin_manager.get_plugin('american')

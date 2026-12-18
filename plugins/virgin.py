@@ -37,6 +37,9 @@ class VirginAtlanticPlugin(ProviderPlugin):
             "pre_submit_note": 'The application will pre-fill your Username and Password for you, but you <strong>must manually click</strong> the <strong>"Submit"</strong> or <strong>"Sign In"</strong> button to proceed.',
         }
 
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        return True
+
     def get_expiration_policy_description(self, status: str = None) -> str:
         return "Miles in this program never expire."
 

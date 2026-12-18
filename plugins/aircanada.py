@@ -53,6 +53,12 @@ class AirCanadaPlugin(ProviderPlugin):
             return f"Points never expire for Elite members (your status: {status or 'Standard'})."
         return "Points expire after 18 months of inactivity. Primary credit card holders or Elite status prevents expiration."
 
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        if has_exemption:
+            return True
+        st = (status or "").lower()
+        return any(tier in st for tier in ('elite', 'altitude', 'super elite', '25k', '35k', '50k', '75k', '100k'))
+
     def get_never_expires_reason(self, status: str, has_exemption: bool = False) -> str:
         if has_exemption:
             return " (Exempt)"

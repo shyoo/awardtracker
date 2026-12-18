@@ -99,7 +99,7 @@ def get_account(account_id: int, history_limit: int = 20) -> Optional[Dict[str, 
     data.update({
         'expiration_rule': rule,
         'never_expires_reason': (get_never_expires_reason(plugin_id, acc.status, acc.has_exemption).strip(' ()')
-                                 if not acc.expiration_date else None) or None,
+                                 if acc.expiration_status == 'none' else None) or None,
         'certificates': [_certificate(c) for c in acc.certificates],
         'history': [{'timestamp': _iso(h.timestamp), 'balance': h.balance} for h in history],
     })

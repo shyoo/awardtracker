@@ -336,6 +336,17 @@ class ProviderPlugin(ABC):
         """
         return "Expiration rules vary by loyalty program."
 
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        """
+        Returns True only when points genuinely never expire for this account
+        (universal exemption, lifetime/non-expiring program, or qualifying elite tier).
+
+        Programs whose points can expire return False so that a missing or
+        unparseable expiration date is displayed as "Data not available" instead
+        of misleadingly claiming "Never Expires".
+        """
+        return bool(has_exemption)
+
     def get_never_expires_reason(self, status: str, has_exemption: bool = False) -> str:
         """
         Returns a short reason to append to the "Never Expires" UI text.

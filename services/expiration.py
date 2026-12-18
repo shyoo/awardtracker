@@ -33,6 +33,15 @@ def get_program_rule_description(plugin_id: str, status: str = None) -> str:
         return plugin.get_expiration_policy_description(status)
     return "Expiration rules vary by loyalty program."
 
+def points_never_expire(plugin_id: str, status: str = None, has_exemption: bool = False) -> bool:
+    """Return True only when this program's points genuinely never expire."""
+    if has_exemption:
+        return True
+    plugin = plugin_manager.get_plugin(plugin_id)
+    if plugin:
+        return bool(plugin.points_never_expire(status, has_exemption))
+    return False
+
 def get_never_expires_reason(plugin_id: str, status: str, has_exemption: bool = False) -> str:
     """
     Returns a short reason to append to the "Never Expires" UI text.
@@ -64,11 +73,15 @@ def classify_days_left(days_left: int, warning_days: int, advisory_days: int) ->
 def annotate_account_expiration(account, now: datetime, warning_days: int, advisory_days: int) -> None:
     """Set ``account.days_left`` and ``account.expiration_status`` for rendering.
 
-    Korean Air tracks per-batch expiry, so its earliest expiring batch (from
-    expiration_meta) takes precedence over the account-level date. Accounts
-    with points but no known date are flagged ``at_risk`` when the plugin said
-    so, or -- for Hilton accounts synced before the plugin reported it -- when
-    there is simply no date.
+    Possible ``expiration_status`` values:
+    - ``'expired'`` / ``'critical'`` / ``'warning'`` / ``'safe'``: known expiry date.
+    - ``'none'``: points genuinely never expire (exemption, non-expiring program,
+      or qualifying elite tier) or the account has a zero/negative balance.
+    - ``'at_risk'``: expiration/activity date is unavailable for a program where
+      missing data can imply expiry risk (Hilton, or when the plugin flagged
+      ``expiration_meta['at_risk']``).
+    - ``'unavailable'``: points can expire under program rules, the account has a
+      positive balance and no exemption, and no expiration date is available.
     """
     account.days_left = None
     account.expiration_status = 'none'
@@ -87,10 +100,11 @@ def annotate_account_expiration(account, now: datetime, warning_days: int, advis
     if exp_date:
         account.days_left = (exp_date - now).days
         account.expiration_status = classify_days_left(account.days_left, warning_days, advisory_days)
-    elif not account.has_exemption and account.balance > 0 and (
-        meta.get('at_risk') or (plugin_name == 'hilton' and not account.expiration_date)
-    ):
-        account.expiration_status = 'at_risk'
+    elif (account.balance or 0) > 0 and not points_never_expire(plugin_name, account.status, account.has_exemption):
+        if meta.get('at_risk') or plugin_name == 'hilton':
+            account.expiration_status = 'at_risk'
+        else:
+            account.expiration_status = 'unavailable'
 
 
 def annotate_certificate_expiration(cert, now: datetime, warning_days: int, advisory_days: int) -> None:
