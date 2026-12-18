@@ -5,7 +5,16 @@ from bs4 import BeautifulSoup
 
 from .base import PluginError, InteractionRequiredError, add_months
 from .browser_plugin import BrowserPlugin
-from .parsing import extract_latest_activity_date
+from .parsing import (
+    extract_latest_activity_date,
+    _prune_non_activity_nodes,
+    _collect_visible_lines,
+    _extract_dates_from_text,
+    _ROW_DISQUALIFY_RE,
+    _SKIP_RECORD_RE,
+    _ACTIVITY_RECORD_ATTR_RE,
+    _element_attr_blob,
+)
 
 
 class HiltonHonorsPlugin(BrowserPlugin):
@@ -47,8 +56,122 @@ class HiltonHonorsPlugin(BrowserPlugin):
     def get_expiration_policy_description(self, status: str = None) -> str:
         return "Points expire after 24 months of inactivity. Any earning or redemption transaction extends them."
 
+    _YEARLESS_MONTHS = {
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+        "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    _YEARLESS_WEEKDAYS = {
+        "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+    }
+    _PREVIOUS_SECTION_HEADING_RE = re.compile(
+        r'^(?:previous|past|other)\s+(?:activit(?:y|ies)|stays?)$',
+        re.IGNORECASE,
+    )
+    _YEARLESS_DM_WD_RE = re.compile(
+        r'\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+'
+        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b',
+        re.IGNORECASE,
+    )
+    _YEARLESS_MD_WD_RE = re.compile(
+        r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\s+'
+        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b',
+        re.IGNORECASE,
+    )
+
+    def _extract_yearless_previous_activity_date(self, html: str, today: datetime) -> Optional[datetime]:
+        """Fallback for Hilton Previous activity cards whose visible badge omits the year
+        (e.g. ``1 NOV SUN`` / ``3 NOV TUE``) when no screen-reader/aria-label year is present.
+
+        Hilton displays up to 12 months of past activity, so a (day, month, weekday)
+        triple resolves uniquely within the trailing year.
+        """
+        if not html:
+            return None
+        soup = BeautifulSoup(html, "html.parser")
+        _prune_non_activity_nodes(soup)
+
+        sections = []
+        for heading in soup.find_all(["h2", "h3", "h4", "h5", "h6", "p"]):
+            h_text = re.sub(r'\s+', ' ', heading.get_text(" ", strip=True)).strip()
+            if self._PREVIOUS_SECTION_HEADING_RE.match(h_text):
+                parent = heading.parent
+                if parent and parent.name not in ("html", "body", "main", "[document]"):
+                    if heading.name != "p" or parent.name == "section":
+                        sections.append(parent)
+        if not sections:
+            return None
+
+        dates = []
+        for sec in sections:
+            # Inspect atomic activity rows/cards inside the Previous activity section.
+            cards = []
+            for el in sec.find_all(["div", "li", "article", "tr"]):
+                if el.find(["tr", "li", "article"]):
+                    continue
+                blob = _element_attr_blob(el)
+                if blob and _ACTIVITY_RECORD_ATTR_RE.search(blob):
+                    has_nested = any(
+                        _ACTIVITY_RECORD_ATTR_RE.search(_element_attr_blob(d))
+                        for d in el.find_all("div")
+                        if _element_attr_blob(d)
+                    )
+                    if not has_nested:
+                        cards.append(el)
+            if not cards:
+                cards = [
+                    ch for ch in sec.find_all(["div", "li", "article"], recursive=False)
+                    if len(_collect_visible_lines(ch)) > 0
+                ]
+
+            for card in cards:
+                card_lines = _collect_visible_lines(card)
+                card_text = " ".join(card_lines)
+                if not card_text or len(card_text) > 1000:
+                    continue
+                if _ROW_DISQUALIFY_RE.search(card_text) or _SKIP_RECORD_RE.search(card_text):
+                    continue
+                # Skip cards that already carry an explicit year (they are parsed
+                # accurately by extract_latest_activity_date without inferring a year).
+                if re.search(r'\b20\d{2}\b', card_text):
+                    continue
+                if any(
+                    _extract_dates_from_text((n.get("aria-label") or ""), today)
+                    for n in [card] + card.find_all(attrs={"aria-label": True})
+                ):
+                    continue
+
+                matches = []
+                for m in self._YEARLESS_DM_WD_RE.finditer(card_text):
+                    matches.append((int(m.group(1)), m.group(2)[:3].lower(), m.group(3)[:3].lower()))
+                for m in self._YEARLESS_MD_WD_RE.finditer(card_text):
+                    matches.append((int(m.group(2)), m.group(1)[:3].lower(), m.group(3)[:3].lower()))
+
+                for day, mon_key, wd_key in matches:
+                    month = self._YEARLESS_MONTHS.get(mon_key)
+                    expected_wd = self._YEARLESS_WEEKDAYS.get(wd_key)
+                    if month is None or expected_wd is None:
+                        continue
+                    for year in (today.year, today.year - 1):
+                        try:
+                            cand = datetime(year, month, day)
+                        except ValueError:
+                            continue
+                        if cand <= today and (today - cand).days <= 400 and cand.weekday() == expected_wd:
+                            dates.append(cand)
+                            break
+
+        return max(dates) if dates else None
+
     def _extract_last_activity_date(self, html: str, today: Optional[datetime] = None) -> Optional[datetime]:
-        return extract_latest_activity_date(html, today=today)
+        today = today or datetime.now()
+        candidates = []
+        dt = extract_latest_activity_date(html, today=today)
+        if dt is not None:
+            candidates.append(dt)
+        yearless = self._extract_yearless_previous_activity_date(html, today=today)
+        if yearless is not None:
+            candidates.append(yearless)
+        return max(candidates) if candidates else None
 
     def _extract_data(self, sb) -> Tuple[Optional[int], Optional[str], Optional[datetime]]:
         """Extracts points balance, status, and last activity date from the Hilton DOM."""
