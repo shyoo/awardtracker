@@ -1081,6 +1081,399 @@ class TestHiltonAndParsingActivityDates(unittest.TestCase):
         self.assertIsNone(plugin._extract_last_activity_date(html, today=today))
 
 
+class TestAlaskaActivityDateParsing(unittest.TestCase):
+    """Tests for Alaska Airlines Atmos Rewards activity-date scraping & expiration (Issue #84)."""
+
+    def _get_plugin(self):
+        from plugins.alaska import AlaskaAirlinesPlugin
+        return AlaskaAirlinesPlugin()
+
+    def test_alaska_atmos_rewards_points_activity_layouts(self):
+        """Atmos Rewards /atmosrewards/account/activity layouts extract Jan 9, 2025 -> Jan 9, 2027."""
+        plugin = self._get_plugin()
+        today = datetime(2026, 4, 17)
+
+        def _wrap_page(body_markup: str) -> str:
+            return f"""
+            <html>
+              <head>
+                <script>window.__INITIAL_STATE__ = {{"today": "2026-04-17", "flightDate": "2026-04-18"}};</script>
+              </head>
+              <body>
+                <header><nav>Book | Manage | Atmos Rewards</nav></header>
+                <main>
+                  <div class="hero-navy">
+                    <div>ATMOS REWARDS</div>
+                    <h1>Points activity</h1>
+                    <div><span>0</span><span>Status points</span></div>
+                  </div>
+                  <div class="info-strip">How you earn points on flights</div>
+                  <div class="page-content">
+                    <nav aria-label="breadcrumb">Account &gt; Points activity</nav>
+                    <div class="filter-bar">
+                      <button type="button">Last 24 months</button>
+                      <button type="button">Filter</button>
+                    </div>
+                    {body_markup}
+                  </div>
+                </main>
+                <footer>© 2026 Alaska Airlines, Inc.</footer>
+              </body>
+            </html>
+            """
+
+        variants = [
+            (
+                "rounded activity card with signed points",
+                """
+                <div class="rounded-white-card">
+                  <div class="date-label">Jan 9, 2025</div>
+                  <div class="row-detail">
+                    <span>Alaska Airlines AS 123</span>
+                    <span>+1,250</span>
+                  </div>
+                </div>
+                """,
+            ),
+            (
+                "date-grouped card with nested card-header and card-body",
+                """
+                <div class="card">
+                  <div class="card-header">Jan 9, 2025</div>
+                  <div class="card-body">
+                    <span>SEA → LAX</span>
+                    <span>500 points</span>
+                  </div>
+                </div>
+                """,
+            ),
+            (
+                "partner credit card earn with redeemable and status points",
+                """
+                <div class="rounded-white-card">
+                  <p>Jan 9, 2025</p>
+                  <div>
+                    <p>Bank of America Visa Signature</p>
+                    <p>1,500 Redeemable points</p>
+                    <p>0 Status points</p>
+                  </div>
+                </div>
+                """,
+            ),
+            (
+                "award redemption with negative delta",
+                """
+                <div class="rounded-white-card">
+                  <div>Jan 9, 2025</div>
+                  <div>Award redemption</div>
+                  <div>-15,000</div>
+                </div>
+                """,
+            ),
+            (
+                "semantic activity table",
+                """
+                <table>
+                  <thead><tr><th>Date</th><th>Activity</th><th>Points</th></tr></thead>
+                  <tbody>
+                    <tr><td>Jan 9, 2025</td><td>HawaiianMiles Transfer</td><td>+5,000</td></tr>
+                  </tbody>
+                </table>
+                """,
+            ),
+        ]
+
+        for label, markup in variants:
+            with self.subTest(variant=label):
+                last_act = plugin._extract_last_activity_date(_wrap_page(markup), today=today)
+                self.assertEqual(last_act, datetime(2025, 1, 9))
+                self.assertEqual(
+                    plugin.calculate_expiration(25000, "Atmos Member", last_act),
+                    datetime(2027, 1, 9),
+                )
+
+    def test_alaska_picks_latest_non_future_and_ignores_noise(self):
+        """Latest valid activity wins while scripts, URLs, member metadata, promos,
+        future dates, upcoming flights, and canceled flights are ignored."""
+        plugin = self._get_plugin()
+        today = datetime(2026, 4, 17)
+        html = """
+        <html>
+          <head>
+            <script>var cfg = {"generated": "2026-04-17", "lastSync": "2026-04-16"};</script>
+          </head>
+          <body>
+            <main>
+              <div class="hero-navy">
+                <h1>Points activity</h1>
+                <div>0 Status points</div>
+                <div>Member since May 2019</div>
+                <div>Atmos Gold status valid through Dec 31, 2026</div>
+              </div>
+              <div class="promo-banner">
+                Earn 60,000 bonus points with the Atmos Rewards Visa. Offer ends Dec 31, 2026. Apply now.
+              </div>
+              <section>
+                <h2>Upcoming flights</h2>
+                <div class="card">
+                  <div class="card-header">Apr 16, 2026</div>
+                  <div class="card-body">Upcoming flight SEA → SFO</div>
+                </div>
+              </section>
+              <div class="results">
+                <div class="card">
+                  <div class="card-header">Mar 10, 2026</div>
+                  <div class="card-body">Canceled flight · Alaska Airlines AS 400</div>
+                </div>
+                <div class="card">
+                  <div class="card-header">Jan 20, 2027</div>
+                  <div class="card-body">Alaska Airlines AS 999 · +1,000 points</div>
+                </div>
+                <div class="card">
+                  <div class="card-header">Jan 9, 2025</div>
+                  <div class="card-body">Alaska Airlines AS 123 · +1,250 points</div>
+                </div>
+                <div class="card">
+                  <div class="card-header">Aug 20, 2024</div>
+                  <div class="card-body">Partner Dining Bonus · +250 points</div>
+                </div>
+              </div>
+              <a href="https://www.alaskaair.com/planbook?departureDate=2026-04-17&returnDate=2026-04-19">
+                Book a flight
+              </a>
+            </main>
+            <footer>© 2026 Alaska Airlines, Inc. Updated Apr 17, 2026.</footer>
+          </body>
+        </html>
+        """
+        last_act = plugin._extract_last_activity_date(html, today=today)
+        self.assertEqual(last_act, datetime(2025, 1, 9))
+
+    def test_alaska_empty_activity_page_returns_none(self):
+        """Empty activity page with scripts, booking links, and footer returns None."""
+        plugin = self._get_plugin()
+        today = datetime(2026, 4, 17)
+        html = """
+        <html>
+          <head><script>var now = "2026-04-17";</script></head>
+          <body>
+            <main>
+              <div class="hero-navy">
+                <h1>Points activity</h1>
+                <div>0 Status points</div>
+                <div>Member since May 2019</div>
+              </div>
+              <div class="page-content">
+                <button>Last 24 months</button>
+                <p>You have no points activity in the last 24 months.</p>
+                <a href="https://www.alaskaair.com/planbook?departureDate=2026-04-17">Book a flight</a>
+              </div>
+            </main>
+            <footer>© 2026 Alaska Airlines, Inc.</footer>
+          </body>
+        </html>
+        """
+        self.assertIsNone(plugin._extract_last_activity_date(html, today=today))
+
+    def test_alaska_fetch_last_activity_date_light_dom(self):
+        """_fetch_last_activity_date navigates to /atmosrewards/account/activity and parses light DOM."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        sb = MagicMock()
+        sb.is_element_visible.return_value = False
+        sb.get_current_url.return_value = plugin.activity_url
+        sb.get_page_source.return_value = """
+        <html><body><main>
+          <div class="card">
+            <div>Jan 9, 2025</div>
+            <div>Alaska Airlines Flight · +1,250 points</div>
+          </div>
+        </main></body></html>
+        """
+        result = plugin._fetch_last_activity_date(sb)
+        sb.open.assert_called_once_with(plugin.activity_url)
+        self.assertEqual(result, datetime(2025, 1, 9))
+
+    def test_alaska_fetch_last_activity_date_shadow_dom_fallback(self):
+        """When activity cards live inside open Shadow DOM (Auro web components),
+        _fetch_last_activity_date falls back to serialized Shadow DOM."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        sb = MagicMock()
+        sb.is_element_visible.return_value = False
+        sb.get_current_url.return_value = plugin.activity_url
+        sb.get_page_source.return_value = (
+            "<html><body><main><atmos-points-activity></atmos-points-activity></main></body></html>"
+        )
+        sb.execute_script.return_value = """
+        <main>
+          <div data-component-name="atmos-points-activity">
+            <div class="card">
+              <div>Jan 9, 2025</div>
+              <div>Alaska Airlines AS 123</div>
+              <div>+1,250 points</div>
+            </div>
+          </div>
+        </main>
+        """
+        result = plugin._fetch_last_activity_date(sb)
+        self.assertEqual(result, datetime(2025, 1, 9))
+
+    def test_alaska_fetch_last_activity_date_expands_24_month_filter(self):
+        """When the initial filter shows no activity, _select_24_month_window expands
+        to 'Last 24 months' and extracts the older Jan 9, 2025 activity."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        empty_12m_html = """
+        <html><body><main>
+          <h1>Points activity</h1>
+          <button>Last 12 months</button>
+          <p>You have no points activity in the last 12 months.</p>
+        </main></body></html>
+        """
+        loaded_24m_html = """
+        <html><body><main>
+          <h1>Points activity</h1>
+          <button>Last 24 months</button>
+          <div class="card">
+            <div>Jan 9, 2025</div>
+            <div>Alaska Airlines Flight · +1,250 points</div>
+          </div>
+        </main></body></html>
+        """
+
+        # Case 1: Custom Auro/ARIA dropdown ("opened" -> True)
+        sb_custom = MagicMock()
+        sb_custom.is_element_visible.return_value = False
+        sb_custom.get_current_url.return_value = plugin.activity_url
+        sb_custom.get_page_source.side_effect = [empty_12m_html, loaded_24m_html]
+        # execute_script calls: 1) _extract_shadow_dom_html on initial poll -> "",
+        # 2) open_or_select_script -> "opened", 3) click_option_script -> True
+        sb_custom.execute_script.side_effect = ["", "opened", True]
+        self.assertEqual(plugin._fetch_last_activity_date(sb_custom), datetime(2025, 1, 9))
+
+        # Case 2: Native <select> ("selected")
+        sb_native = MagicMock()
+        sb_native.is_element_visible.return_value = False
+        sb_native.get_current_url.return_value = plugin.activity_url
+        sb_native.get_page_source.side_effect = [empty_12m_html, loaded_24m_html]
+        sb_native.execute_script.side_effect = ["", "selected"]
+        self.assertEqual(plugin._fetch_last_activity_date(sb_native), datetime(2025, 1, 9))
+
+    def test_alaska_fetch_last_activity_ignores_script_empty_state_until_hydrated(self):
+        """i18n 'no activity' copy inside a <script> tag must not abort hydration polling early."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        loading_shell = """
+        <html>
+          <head><script>var i18n = {"empty": "You have no points activity"};</script></head>
+          <body><main><h1>Points activity</h1><div class="spinner">Loading...</div></main></body>
+        </html>
+        """
+        hydrated_html = """
+        <html><body><main>
+          <h1>Points activity</h1>
+          <div class="card">
+            <div>Jan 9, 2025</div>
+            <div>Alaska Airlines Flight · +1,250 points</div>
+          </div>
+        </main></body></html>
+        """
+        sb = MagicMock()
+        sb.is_element_visible.return_value = False
+        sb.get_current_url.return_value = plugin.activity_url
+        sb.get_page_source.side_effect = [loading_shell, hydrated_html]
+        sb.execute_script.return_value = ""
+        self.assertEqual(plugin._fetch_last_activity_date(sb), datetime(2025, 1, 9))
+
+    def test_alaska_fetch_last_activity_auth_redirect_is_non_fatal(self):
+        """An auth redirect on /atmosrewards/account/activity never breaks balance syncing."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        sb = MagicMock()
+        sb.get_current_url.return_value = "https://auth0.alaskaair.com/u/login"
+        self.assertIsNone(plugin._fetch_last_activity_date(sb))
+
+        # Overview fallback still works if overview contains qualifying activity
+        overview = "<div class='activity-list'><div>Jan 9, 2025 · Alaska Airlines +500 points</div></div>"
+        self.assertEqual(plugin._fetch_last_activity_date(sb, overview_html=overview), datetime(2025, 1, 9))
+
+    def test_alaska_fetch_data_and_interactive_login_propagate_last_activity_to_sync(self):
+        """Both fetch_data() and interactive_login() return last_activity_date so
+        sync_service._compute_expiration computes the 24-month expiration date."""
+        from unittest.mock import MagicMock, patch
+        from services.sync_service import _compute_expiration
+
+        plugin = self._get_plugin()
+        overview_html = (
+            "<html><body><div class='points-value'>25,000</div>"
+            "<span>Atmos Member</span></body></html>"
+        )
+        activity_html = (
+            "<html><body><main>"
+            "<div class='card'><div>Jan 9, 2025</div><div>Alaska Airlines +1,250 points</div></div>"
+            "</main></body></html>"
+        )
+
+        def _make_sb():
+            sb = MagicMock()
+            sb.is_element_visible.side_effect = lambda sel: sel in (".points-value", "div.points-value")
+            sb.get_current_url.side_effect = [
+                plugin.overview_url,
+                plugin.overview_url,
+                plugin.activity_url,
+            ]
+            sb.get_page_source.side_effect = [overview_html, activity_html]
+            ctx = MagicMock()
+            ctx.__enter__.return_value = sb
+            ctx.__exit__.return_value = False
+            return sb, ctx
+
+        # 1. fetch_data()
+        sb1, ctx1 = _make_sb()
+        with patch("plugins.alaska.SB", return_value=ctx1), \
+             patch.object(plugin, "get_consistent_user_agent", return_value="test-agent"):
+            data_fetch = plugin.fetch_data("user", "pass", profile_dir=None)
+        self.assertEqual(data_fetch["balance"], 25000)
+        self.assertEqual(data_fetch["status"], "Atmos Member")
+        self.assertEqual(data_fetch["last_activity_date"], datetime(2025, 1, 9))
+
+        # 2. interactive_login()
+        sb2 = MagicMock()
+        sb2.is_element_visible.side_effect = lambda sel: sel == ".points-value"
+        sb2.get_current_url.side_effect = [
+            plugin.overview_url,
+            plugin.overview_url,
+            plugin.activity_url,
+        ]
+        sb2.get_page_source.side_effect = [overview_html, activity_html]
+        ctx2 = MagicMock()
+        ctx2.__enter__.return_value = sb2
+        ctx2.__exit__.return_value = False
+        with patch("plugins.alaska.SB", return_value=ctx2), \
+             patch.object(plugin, "get_consistent_user_agent", return_value="test-agent"):
+            data_interactive = plugin.interactive_login("user", "pass", profile_dir=None)
+        self.assertEqual(data_interactive["balance"], 25000)
+        self.assertEqual(data_interactive["status"], "Atmos Member")
+        self.assertEqual(data_interactive["last_activity_date"], datetime(2025, 1, 9))
+
+        # 3. sync_service._compute_expiration computes 24-month expiry from last_activity_date
+        acct = MagicMock()
+        acct.provider.plugin_name = "alaska"
+        acct.balance = 25000
+        acct.status = "Atmos Member"
+        acct.has_exemption = False
+        self.assertEqual(_compute_expiration(acct, data_fetch), datetime(2027, 1, 9))
+
+        acct.has_exemption = True
+        self.assertIsNone(_compute_expiration(acct, data_fetch))
+
+
 class TestFormatTimeRemaining(unittest.TestCase):
     """
     Tests for format_time_remaining in app.py.

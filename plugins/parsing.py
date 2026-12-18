@@ -29,8 +29,8 @@ _NON_ACTIVITY_CONTAINER_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_ACTIVITY_SECTION_HEADING_RE = re.compile(
-    r'^(?:upcoming\s+(?:activit(?:y|ies)|stays?|reservations?|trips?)|'
-    r'cancell?ed\s+(?:stays?|reservations?|activit(?:y|ies)))$',
+    r'^(?:upcoming\s+(?:activit(?:y|ies)|stays?|reservations?|trips?|flights?)|'
+    r'cancell?ed\s+(?:stays?|reservations?|flights?|activit(?:y|ies)))$',
     re.IGNORECASE,
 )
 _ACTIVITY_CONTAINER_RE = re.compile(
@@ -56,8 +56,8 @@ _ROW_DISQUALIFY_RE = re.compile(
     r'\b(?:'
     r'cancell?ed|cancellation\s*#|'
     r'points?\s+refunded|reservation\s+has\s+been\s+cancell?ed|'
-    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|activity)|'
-    r'pending\s+stay|'
+    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|flight|flights|activity)|'
+    r'pending\s+(?:stay|flight)|'
     r'after\s+you\s+complete\s+your\s+stay|'
     r'must\s+qualify\s+as\s+eligible\s+to\s+earn\s+points?'
     r')\b',
@@ -67,8 +67,8 @@ _SKIP_RECORD_RE = re.compile(
     r'\b(?:'
     r'cancell?ed|cancellation\s*#|'
     r'points?\s+refunded|reservation\s+has\s+been\s+cancell?ed|'
-    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|activity)|'
-    r'pending\s+stay|'
+    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|flight|flights|activity)|'
+    r'pending\s+(?:stay|flight)|'
     r'after\s+you\s+complete\s+your\s+stay|'
     r'must\s+qualify\s+as\s+eligible\s+to\s+earn\s+points?|'
     r'showing\s+activity|filter\s+by|date\s+range|statement\s+as\s+of|'
@@ -89,11 +89,12 @@ _SKIP_LINE_RE = re.compile(
 )
 _DEFAULT_QUALIFYING_ACTIVITY_RE = re.compile(
     r'(?:'
-    r'[+-]\s*[\d,]+\s*(?:points?|pts)\b|'
-    r'(?<!total\s)\b[\d,]+\s*(?:points?|pts)\b(?!\s*total\b)|'
-    r'\b(?:points?|pts)\s*(?:earned|redeemed|used|added|credited|activity)\b|'
-    r'\b(?:base|bonus)\s+points?\b|'
+    r'[+-]\s*[\d,]+\s*(?:points?|pts|miles?)\b|'
+    r'(?<!total\s)\b[\d,]+\s*(?:points?|pts|miles?)\b(?!\s*total\b)|'
+    r'\b(?:points?|pts|miles?)\s*(?:earned|redeemed|used|added|credited|posted|activity)\b|'
+    r'\b(?:base|bonus|status|redeemable)\s+(?:points?|miles?)\b|'
     r'\b(?:stay|stays|night|nights|completed\s+stay|check-?in|check-?out|'
+    r'flight|flights|airlines?|airways|posted|credited|'
     r'activity|earn|earned|redeem|redeemed|redemption|bonus|transfer|'
     r'dining|partner|credit|purchase|award|hotel|milestone|rollover|'
     r'amex|american\s+express|lyft|view\s+receipt|stay\s+details|book\s+again|folio|confirmation)\b|'
@@ -660,43 +661,52 @@ def _extract_from_roots(
                 continue
             explicit_row_divs.append(el)
 
+        covered_row_divs: List[Tag] = []
         for row_el in explicit_row_divs:
             lines = _collect_visible_lines(row_el)
             rec_text = "\n".join(lines)
             if not rec_text or len(rec_text) > 1000:
                 continue
-            dates.extend(
-                _extract_dates_from_record_element(
-                    row_el,
-                    lines,
-                    today,
-                    q_re,
-                    require_qualifying_text=not in_explicit_scope,
-                )
+            if _enclosing_single_card_disqualified(row_el, root, today):
+                covered_row_divs.append(row_el)
+                continue
+            found = _extract_dates_from_record_element(
+                row_el,
+                lines,
+                today,
+                q_re,
+                require_qualifying_text=not in_explicit_scope,
             )
+            if found:
+                dates.extend(found)
+                covered_row_divs.append(row_el)
+            elif _SKIP_RECORD_RE.search(rec_text):
+                # Keep canceled/upcoming or promo rows sealed so Pass 3
+                # cannot re-scan their inner columns or enclosing wrapper.
+                covered_row_divs.append(row_el)
 
-        explicit_row_set = set(explicit_row_divs)
+        covered_row_set = set(covered_row_divs)
 
         # 3. Inspect remaining compact <div> / <p> cards not covered by semantic
-        #    records or explicit row containers.
+        #    records or explicit dated/disqualified row containers.
         card_candidates: List[Tag] = []
         if (
             in_explicit_scope
             and root.name in ("div", "p")
-            and root not in explicit_row_set
+            and root not in covered_row_set
             and not root.find(["tr", "li", "article", "div", "p"])
         ):
             card_candidates.append(root)
         for el in root.find_all(["div", "p"]):
-            if el in explicit_row_set:
+            if el in covered_row_set:
                 continue
             if el.find_parent(["tr", "li", "article"]):
                 continue
             if el.find(["tr", "li", "article"]):
                 continue
-            if any(p in explicit_row_set for p in el.parents):
+            if any(p in covered_row_set for p in el.parents):
                 continue
-            if any(r in el.descendants for r in explicit_row_divs):
+            if any(r in el.descendants for r in covered_row_divs):
                 continue
             card_candidates.append(el)
 
@@ -708,7 +718,7 @@ def _extract_from_roots(
                 continue
             lines = _collect_visible_lines(el)
             rec_text = "\n".join(lines)
-            if not rec_text or len(rec_text) > 600:
+            if not rec_text or len(rec_text) > 800:
                 continue
             if _enclosing_single_card_disqualified(el, root, today):
                 continue
