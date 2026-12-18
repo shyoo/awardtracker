@@ -33,7 +33,21 @@ class MarriottPlugin(ProviderPlugin):
     def custom_tip(self) -> str:
         return "Check the checkbox/link for <strong>\"Trust this device for 90 days\"</strong> if prompted."
 
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        if has_exemption:
+            return True
+        return "lifetime" in (status or "").lower()
+
+    def get_never_expires_reason(self, status: str, has_exemption: bool = False) -> str:
+        if has_exemption:
+            return " (Exempt)"
+        if "lifetime" in (status or "").lower():
+            return " (Lifetime)"
+        return ""
+
     def calculate_expiration(self, balance: int, status: str, last_activity_date: datetime, has_exemption: bool = False) -> datetime:
+        if self.points_never_expire(status, has_exemption):
+            return None
         from .base import add_months
         return add_months(last_activity_date, 24)
 

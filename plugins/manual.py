@@ -36,11 +36,21 @@ class _ManualBase(ProviderPlugin):
         )
 
 
+class _CreditCardManualBase(_ManualBase):
+    """Manually-tracked credit card programs whose points do not expire while open."""
+
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        return True
+
+    def get_expiration_policy_description(self, status: str = None) -> str:
+        return "Points do not expire as long as your card account remains open."
+
+
 # ---------------------------------------------------------------------------
 # Pre-defined popular credit card reward programs
 # ---------------------------------------------------------------------------
 
-class ChaseUltimateRewardsPlugin(_ManualBase):
+class ChaseUltimateRewardsPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Chase Ultimate Rewards"
@@ -62,7 +72,7 @@ class ChaseUltimateRewardsPlugin(_ManualBase):
         return "https://www.chase.com"
 
 
-class AmexMembershipRewardsPlugin(_ManualBase):
+class AmexMembershipRewardsPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Amex Membership Rewards"
@@ -84,7 +94,7 @@ class AmexMembershipRewardsPlugin(_ManualBase):
         return "https://www.americanexpress.com"
 
 
-class CitiThankYouPlugin(_ManualBase):
+class CitiThankYouPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Citi ThankYou Rewards"
@@ -106,7 +116,7 @@ class CitiThankYouPlugin(_ManualBase):
         return "https://www.thankyou.com"
 
 
-class CapitalOneMilesPlugin(_ManualBase):
+class CapitalOneMilesPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Capital One Miles"
@@ -128,7 +138,7 @@ class CapitalOneMilesPlugin(_ManualBase):
         return "https://www.capitalone.com"
 
 
-class WellsFargoRewardsPlugin(_ManualBase):
+class WellsFargoRewardsPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Wells Fargo Rewards"
@@ -150,7 +160,7 @@ class WellsFargoRewardsPlugin(_ManualBase):
         return "https://www.wellsfargo.com"
 
 
-class BiltRewardsPlugin(_ManualBase):
+class BiltRewardsPlugin(_CreditCardManualBase):
     @property
     def name(self) -> str:
         return "Bilt Rewards"

@@ -276,7 +276,7 @@ class HiltonHonorsPlugin(BrowserPlugin):
         elif balance > 0:
             result["expiration_meta"] = {
                 "at_risk": True,
-                "reason": "No activity recorded in the last 12 months"
+                "reason": "Activity date unavailable (no activity in the last 12 months or page could not be parsed)"
             }
 
         member_num = self._extract_member_number(sb.get_page_source())

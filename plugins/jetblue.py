@@ -68,6 +68,9 @@ class JetBluePlugin(ProviderPlugin):
             "special_note": '<strong class="text-rose-600">You MUST check "Keep me signed in"</strong> on the sign-in page, or automated sync will fail every time.',
         }
 
+    def points_never_expire(self, status: str = None, has_exemption: bool = False) -> bool:
+        return True
+
     def calculate_expiration(self, balance: int, status: str, last_activity_date: datetime, has_exemption: bool = False) -> Optional[datetime]:
         # JetBlue TrueBlue points never expire
         return None
