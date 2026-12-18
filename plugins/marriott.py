@@ -91,122 +91,285 @@ class MarriottPlugin(ProviderPlugin):
         r'free\s+night|certificate|suite\s+night|nightly\s+upgrade|'
         r'award\s+(?:certificate|night)|voucher|coupon|'
         r'offer\s+(?:ends|expires?)|promo(?:tion)?\s+(?:ends|expires?)|'
+        r'deal\s+(?:ends|expires?)|bonus\s+expires?|rate\s+expires?|discount\s+expires?|'
         r'credit\s+card|card\s+expires?|cookie'
         r')\b|무료\s*숙박|숙박권|인증서|쿠폰',
         re.IGNORECASE,
     )
 
     @classmethod
-    def _parse_explicit_expiration_text(cls, text: str) -> Optional[datetime]:
-        """Parse an explicit expiration date from a single cleaned text block."""
+    def _parse_date_at_start(cls, text: str) -> Optional[Tuple[datetime, bool]]:
+        """Parse a date anchored at the start of ``text``, returning ``(dt, has_exact_day)``."""
         if not text:
             return None
+        s = text.lstrip(" :-\u2013\u2014")
 
-        # 1. English: "Expires Jun 2028", "Expires Jun 24, 2028",
-        #    "Expires on January 15, 2027", "Expiring December 2029"
-        m = re.search(
-            rf'\b(?:expires?|expiring|expiry|expiration)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+'
-            rf'({cls._MONTHS_PATTERN})\.?\s+(?:(\d{{1,2}}),?\s+)?(20\d{{2}})\b',
-            text,
+        # 1. English full date: Month DD, YYYY (e.g. Feb 27, 2028, June 24th, 2028)
+        m = re.match(
+            rf'({cls._MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(20\d{{2}})\b',
+            s,
             re.IGNORECASE,
         )
         if m:
             month = cls._MONTHS_EN.get(m.group(1).lower())
             if month:
-                year = int(m.group(3))
-                day = int(m.group(2)) if m.group(2) else calendar.monthrange(year, month)[1]
                 try:
-                    return datetime(year, month, day)
+                    return datetime(int(m.group(3)), month, int(m.group(2))), True
                 except ValueError:
                     pass
 
-        # 2. English: "Expires 24 Jun 2028" / "Expires on 24 June 2028"
-        m = re.search(
-            rf'\b(?:expires?|expiring|expiry|expiration)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+'
-            rf'(\d{{1,2}})\s+({cls._MONTHS_PATTERN})\.?,?\s+(20\d{{2}})\b',
-            text,
+        # 2. English / European full date: DD [of] Month[,] YYYY (e.g. 27 Feb 2028, 24th of June, 2028)
+        m = re.match(
+            rf'(\d{{1,2}})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?({cls._MONTHS_PATTERN})\.?,?\s+(20\d{{2}})\b',
+            s,
             re.IGNORECASE,
         )
         if m:
             month = cls._MONTHS_EN.get(m.group(2).lower())
             if month:
                 try:
-                    return datetime(int(m.group(3)), month, int(m.group(1)))
+                    return datetime(int(m.group(3)), month, int(m.group(1))), True
                 except ValueError:
                     pass
 
-        # 3. English ISO / slash: "expire on 2029-08-20", "Expires: 06/24/2028"
-        m = re.search(
-            r'\b(?:expires?|expiring|expiry|expiration)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+(20\d{2}-\d{2}-\d{2})\b',
-            text,
-            re.IGNORECASE,
-        )
+        # 3. ISO / dot / YYYY-first slash: YYYY-MM-DD, YYYY.MM.DD, YYYY/MM/DD
+        m = re.match(r'(20\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\b', s)
         if m:
             try:
-                return datetime.strptime(m.group(1), "%Y-%m-%d")
+                return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))), True
             except ValueError:
                 pass
 
-        m = re.search(
-            r'\b(?:expires?|expiring|expiry|expiration)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+(\d{1,2}/\d{1,2}/20\d{2})\b',
-            text,
-            re.IGNORECASE,
-        )
+        # 4. US slash: MM/DD/YYYY
+        m = re.match(r'(\d{1,2})/(\d{1,2})/(20\d{2})\b', s)
         if m:
             try:
-                return datetime.strptime(m.group(1), "%m/%d/%Y")
+                return datetime(int(m.group(3)), int(m.group(1)), int(m.group(2))), True
             except ValueError:
                 pass
 
-        # 4. Korean: "2027년 3월 10일에 만료", "2028년 6월 만료", "만료: 2028년 6월 24일"
-        m = re.search(
-            r'(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?[^.\n]{0,20}?만료',
-            text,
-        )
-        if not m:
-            m = re.search(
-                r'만료(?:일|예정일)?\s*[:\-]?\s*(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?',
-                text,
-            )
+        # 5. Korean full date: YYYY년 MM월 DD일
+        m = re.match(r'(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일', s)
         if m:
-            year, month = int(m.group(1)), int(m.group(2))
-            if 1 <= month <= 12:
-                day = int(m.group(3)) if m.group(3) else calendar.monthrange(year, month)[1]
+            try:
+                return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))), True
+            except ValueError:
+                pass
+
+        # 6. English month-year: Month YYYY (e.g. Jun 2028)
+        m = re.match(rf'({cls._MONTHS_PATTERN})\.?\s+(20\d{{2}})\b', s, re.IGNORECASE)
+        if m:
+            month = cls._MONTHS_EN.get(m.group(1).lower())
+            if month:
+                year = int(m.group(2))
                 try:
-                    return datetime(year, month, day)
+                    return datetime(year, month, calendar.monthrange(year, month)[1]), False
                 except ValueError:
                     pass
 
-        # 5. Korean ISO / dot format near 만료: "만료일: 2028.06.24", "2028. 06. 만료"
-        m = re.search(
-            r'만료(?:일|예정일)?\s*[:\-]?\s*(20\d{2})\s*[-./]\s*(\d{1,2})(?:\s*[-./]\s*(\d{1,2}))?',
-            text,
-        )
-        if not m:
-            m = re.search(
-                r'(20\d{2})\s*[-./]\s*(\d{1,2})(?:\s*[-./]\s*(\d{1,2}))?\s*\.?[^.\n]{0,10}?만료',
-                text,
-            )
+        # 7. Korean month-year: YYYY년 MM월
+        m = re.match(r'(20\d{2})\s*년\s*(\d{1,2})\s*월', s)
         if m:
             year, month = int(m.group(1)), int(m.group(2))
             if 1 <= month <= 12:
-                day = int(m.group(3)) if m.group(3) else calendar.monthrange(year, month)[1]
                 try:
-                    return datetime(year, month, day)
+                    return datetime(year, month, calendar.monthrange(year, month)[1]), False
+                except ValueError:
+                    pass
+
+        # 8. Numeric month-year: YYYY.MM or YYYY-MM
+        m = re.match(r'(20\d{2})\s*[-./]\s*(\d{1,2})(?![-./\d])', s)
+        if m:
+            year, month = int(m.group(1)), int(m.group(2))
+            if 1 <= month <= 12:
+                try:
+                    return datetime(year, month, calendar.monthrange(year, month)[1]), False
                 except ValueError:
                     pass
 
         return None
 
     @classmethod
+    def _parse_points_anchored_expiration(cls, text: str) -> Optional[Tuple[datetime, bool]]:
+        """Parse Marriott's unambiguous points-expiration sentences (such as
+        ``o-account-myActivity``'s ``activityMessage``, ``beforeExpiryTreatment``,
+        and ``pointsExpiredTreatment``), returning ``(dt, has_exact_day)``.
+        """
+        if not text:
+            return None
+        norm = re.sub(r'\s+', ' ', text).strip()
+
+        # 1. Marriott activityMessage / beforeExpiryTreatment:
+        #    "Keep your points from expiring. Simply earn or redeem points on any
+        #     qualifying activity* by Feb 27, 2028. Your last qualifying activity was on Feb 27, 2026."
+        #    "Keep your points from expiring by earning or redeeming them on any
+        #     qualifying activity by Feb 27, 2027."
+        m_keep = re.search(r'\bkeep\s+(?:your\s+)?points?\s+from\s+expiring\b', norm, re.IGNORECASE)
+        if m_keep:
+            tail = norm[m_keep.end():m_keep.end() + 220]
+            # Never cross into the following "last qualifying activity" sentence.
+            stop = re.search(r'\blast\s+qualifying\s+activity\b', tail, re.IGNORECASE)
+            if stop:
+                tail = tail[:stop.start()]
+            for m_by in re.finditer(r'\bby\s+', tail, re.IGNORECASE):
+                parsed = cls._parse_date_at_start(tail[m_by.end():])
+                if parsed:
+                    return parsed
+
+        # Remaining points-anchored patterns must not match non-points items
+        # such as "Free Night Award up to 35,000 Points expires Dec 2026".
+        if cls._NON_POINTS_EXPIRY_RE.search(norm):
+            return None
+
+        # 2. Marriott pointsExpiredTreatment and explicit "points ... expire(d) on <DATE>":
+        #    "Your points expired on Jan 15, 2026"
+        #    "Your Marriott Bonvoy points are set to expire on January 15, 2027."
+        for m in re.finditer(
+            r'\bpoints?\b[^.\n]{0,45}?\b(?:will\s+expire|are\s+set\s+to\s+expire|'
+            r'expires?|expired|expiring)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+',
+            norm,
+            re.IGNORECASE,
+        ):
+            parsed = cls._parse_date_at_start(norm[m.end():])
+            if parsed:
+                return parsed
+
+        # 3. Korean points-anchored expiration sentences:
+        #    "포인트는 2027년 3월 10일에 만료됩니다."
+        #    "포인트 만료를 방지하려면 2028년 2월 27일까지 적격 활동을..."
+        m = re.search(
+            r'포인트[^.\n]{0,30}?(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?[^.\n]{0,20}?만료',
+            norm,
+        )
+        if not m:
+            m = re.search(
+                r'포인트[^.\n]{0,15}?만료[^.\n]{0,40}?(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?',
+                norm,
+            )
+        if m:
+            year, month = int(m.group(1)), int(m.group(2))
+            if 1 <= month <= 12:
+                has_day = bool(m.group(3))
+                day = int(m.group(3)) if has_day else calendar.monthrange(year, month)[1]
+                try:
+                    return datetime(year, month, day), has_day
+                except ValueError:
+                    pass
+
+        return None
+
+    @classmethod
+    def _parse_explicit_expiration_with_precision(cls, text: str) -> Optional[Tuple[datetime, bool]]:
+        """Parse an explicit expiration date from a cleaned text block, returning ``(dt, has_exact_day)``."""
+        if not text:
+            return None
+        norm = re.sub(r'\s+', ' ', text).strip()
+
+        anchored = cls._parse_points_anchored_expiration(norm)
+        if anchored:
+            return anchored
+
+        # 1. English keyword followed directly by a date:
+        #    "Expires Jun 2028", "Expires Jun 24, 2028", "Expires on January 15, 2027",
+        #    "Expiring December 2029", "Expires 24 Jun 2028", "expire on 2029-08-20",
+        #    "Expires: 06/24/2028"
+        for m in re.finditer(
+            r'\b(?:expires?|expiring|expiry|expiration)\b(?:\s+(?:on|in|by)|\s*[:\-])?\s+',
+            norm,
+            re.IGNORECASE,
+        ):
+            parsed = cls._parse_date_at_start(norm[m.end():])
+            if parsed:
+                return parsed
+
+        # 2. Korean: "2027년 3월 10일에 만료", "2028년 6월 만료", "만료: 2028년 6월 24일"
+        m = re.search(
+            r'(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?[^.\n]{0,20}?만료',
+            norm,
+        )
+        if not m:
+            m = re.search(
+                r'만료(?:일|예정일)?\s*[:\-]?\s*(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?',
+                norm,
+            )
+        if m:
+            year, month = int(m.group(1)), int(m.group(2))
+            if 1 <= month <= 12:
+                has_day = bool(m.group(3))
+                day = int(m.group(3)) if has_day else calendar.monthrange(year, month)[1]
+                try:
+                    return datetime(year, month, day), has_day
+                except ValueError:
+                    pass
+
+        # 3. Korean ISO / dot format near 만료: "만료일: 2028.06.24", "2028. 06. 만료"
+        m = re.search(
+            r'만료(?:일|예정일)?\s*[:\-]?\s*(20\d{2})\s*[-./]\s*(\d{1,2})(?:\s*[-./]\s*(\d{1,2}))?',
+            norm,
+        )
+        if not m:
+            m = re.search(
+                r'(20\d{2})\s*[-./]\s*(\d{1,2})(?:\s*[-./]\s*(\d{1,2}))?\s*\.?[^.\n]{0,10}?만료',
+                norm,
+            )
+        if m:
+            year, month = int(m.group(1)), int(m.group(2))
+            if 1 <= month <= 12:
+                has_day = bool(m.group(3))
+                day = int(m.group(3)) if has_day else calendar.monthrange(year, month)[1]
+                try:
+                    return datetime(year, month, day), has_day
+                except ValueError:
+                    pass
+
+        return None
+
+    @classmethod
+    def _parse_explicit_expiration_text(cls, text: str) -> Optional[datetime]:
+        """Parse an explicit expiration date from a single cleaned text block."""
+        res = cls._parse_explicit_expiration_with_precision(text)
+        return res[0] if res else None
+
+    @classmethod
+    def _extract_last_qualifying_activity_notice(
+        cls,
+        html: str,
+        today: Optional[datetime] = None,
+    ) -> Optional[datetime]:
+        """Extract Marriott's explicit 'Your last qualifying activity was on <DATE>' notice."""
+        if not html:
+            return None
+        today = today or datetime.now()
+        soup = BeautifulSoup(html, "html.parser")
+        for tag in soup.find_all(["script", "style", "noscript", "template", "head", "svg", "nav", "footer"]):
+            tag.decompose()
+        for el in soup.find_all(attrs={"id": re.compile(r"^(?:earned-rewards|awardcard|awardtracker-guide-modal)$", re.IGNORECASE)}):
+            el.decompose()
+        for el in soup.find_all(attrs={"data-testid": "earnedRewards"}):
+            el.decompose()
+
+        for line in _collect_visible_lines(soup):
+            norm = re.sub(r'\s+', ' ', line).strip()
+            for pat in (
+                r'\blast\s+qualifying\s+activity\b(?:\s+was)?(?:\s+on|\s*[:\-])?\s+',
+                r'마지막\s*적격\s*활동(?:일| 날짜)?(?:은|는|\s*[:\-])?\s*',
+            ):
+                for m in re.finditer(pat, norm, re.IGNORECASE):
+                    parsed = cls._parse_date_at_start(norm[m.end():])
+                    if parsed and parsed[0] <= today:
+                        return parsed[0]
+        return None
+
+    @classmethod
     def extract_marriott_expiration(cls, html: str) -> Optional[datetime]:
         """Parse Marriott Bonvoy's explicit points expiration notice from visible DOM text.
 
-        Prioritizes the expiration label displayed alongside the points balance
-        (e.g. ``Expires Jun 2028`` next to ``XXX Points``), then explicit
-        points-expiration sentences, and finally standalone visible expiry
-        notices while excluding scripts, HTML attributes, and certificate or
-        promotional offer expiration dates.
+        Prioritizes explicit points-expiration sentences (such as ``myActivity``'s
+        ``Keep your points from expiring ... by Feb 27, 2028`` and ``Your points
+        expired on ...``) and the expiration label displayed alongside the points
+        balance (e.g. ``Expires Jun 2028`` next to ``XXX Points``), preferring
+        exact-day notices over month-only notices while excluding scripts, HTML
+        attributes, and certificate or promotional offer expiration dates.
         """
         if not html:
             return None
@@ -214,11 +377,14 @@ class MarriottPlugin(ProviderPlugin):
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup.find_all(["script", "style", "noscript", "template", "head", "svg"]):
             tag.decompose()
-        # Exclude Marriott's Earned Rewards cards so Free Night Award / Nightly
-        # Upgrade Award expiry dates cannot be mistaken for points expiration.
-        for el in soup.find_all(attrs={"id": re.compile(r"^(?:earned-rewards|awardcard)$", re.IGNORECASE)}):
+        # Exclude Marriott's Earned Rewards cards and our guide overlay so
+        # Free Night Award / Nightly Upgrade Award expiry dates cannot be
+        # mistaken for points expiration.
+        for el in soup.find_all(attrs={"id": re.compile(r"^(?:earned-rewards|awardcard|awardtracker-guide-modal)$", re.IGNORECASE)}):
             el.decompose()
         for el in soup.find_all(attrs={"data-testid": "earnedRewards"}):
+            el.decompose()
+        for el in soup.find_all(attrs={"data-component-name": "o-account-earnedRewards"}):
             el.decompose()
 
         def _has_non_points_context(el) -> bool:
@@ -232,46 +398,72 @@ class MarriottPlugin(ProviderPlugin):
                 curr = curr.parent
             return False
 
+        points_candidates: List[Tuple[datetime, bool]] = []
+
         # Pass 1a: Explicit "Expires ..." element adjacent to the points balance
         # (e.g. Marriott's ui-library-Text "Expires Jun 2028" sibling of "XXX Points").
+        # Check non-points disqualifiers only up to the innermost container that pairs
+        # the expiry label with the points balance, so unrelated sibling columns in
+        # the outer status bar (e.g. a Credit Card badge) do not suppress it.
         for el in soup.find_all(["div", "span", "p", "small", "strong", "li"]):
             el_text = re.sub(r'\s+', ' ', el.get_text(" ", strip=True))
             if not el_text or len(el_text) > 120:
                 continue
-            parsed = cls._parse_explicit_expiration_text(el_text)
-            if not parsed or _has_non_points_context(el):
+            if cls._NON_POINTS_EXPIRY_RE.search(el_text):
+                continue
+            parsed = cls._parse_explicit_expiration_with_precision(el_text)
+            if not parsed:
                 continue
             container = el
             for _ in range(3):
                 if container is None or getattr(container, "name", None) in ("html", "body", "[document]"):
                     break
                 container_text = re.sub(r'\s+', ' ', container.get_text(" ", strip=True))
-                if len(container_text) <= 400 and re.search(r'\bpoints?\b|포인트', container_text, re.IGNORECASE):
-                    if not cls._NON_POINTS_EXPIRY_RE.search(container_text):
-                        return parsed
+                if len(container_text) <= 400:
+                    if cls._NON_POINTS_EXPIRY_RE.search(container_text):
+                        break
+                    if re.search(r'\bpoints?\b|포인트', container_text, re.IGNORECASE):
+                        points_candidates.append(parsed)
+                        break
                 container = container.parent
 
         # Remove nav/footer before broader visible-text passes.
         for tag in soup.find_all(["nav", "footer"]):
             tag.decompose()
 
-        # Pass 1b: Visible line explicitly mentioning both "points" and expiration.
+        # Pass 1b: Visible lines explicitly about points expiration.
+        # Unambiguous Marriott activityMessage / beforeExpiryTreatment /
+        # pointsExpiredTreatment sentences are accepted even if nearby copy
+        # mentions "free nights" (e.g. "Don't lose progress towards free nights...
+        # Keep your points from expiring ... by Feb 27, 2027").
         visible_lines = _collect_visible_lines(soup)
         for line in visible_lines:
+            anchored = cls._parse_points_anchored_expiration(line)
+            if anchored:
+                points_candidates.append(anchored)
+                continue
             if cls._NON_POINTS_EXPIRY_RE.search(line):
                 continue
             if re.search(r'\bpoints?\b|포인트', line, re.IGNORECASE):
-                parsed = cls._parse_explicit_expiration_text(line)
+                parsed = cls._parse_explicit_expiration_with_precision(line)
                 if parsed:
-                    return parsed
+                    points_candidates.append(parsed)
+
+        if points_candidates:
+            # Prefer an exact-day points expiration (e.g. "by Feb 27, 2028" from
+            # myActivity) over a month-only eyebrow (e.g. "Expires Feb 2028").
+            for dt, has_exact_day in points_candidates:
+                if has_exact_day:
+                    return dt
+            return points_candidates[0][0]
 
         # Pass 1c: Standalone visible expiration element not tied to awards/offers.
         if not soup.find_all(True):
             for line in visible_lines:
                 if not cls._NON_POINTS_EXPIRY_RE.search(line):
-                    parsed = cls._parse_explicit_expiration_text(line)
+                    parsed = cls._parse_explicit_expiration_with_precision(line)
                     if parsed:
-                        return parsed
+                        return parsed[0]
             return None
 
         for el in soup.find_all(["div", "span", "p", "small", "strong", "li"]):
@@ -282,9 +474,9 @@ class MarriottPlugin(ProviderPlugin):
                 continue
             if _has_non_points_context(el):
                 continue
-            parsed = cls._parse_explicit_expiration_text(el_text)
+            parsed = cls._parse_explicit_expiration_with_precision(el_text)
             if parsed:
-                return parsed
+                return parsed[0]
 
         return None
 
@@ -297,13 +489,17 @@ class MarriottPlugin(ProviderPlugin):
         """Extract the Marriott Bonvoy points expiration date.
 
         Strategy (in priority order):
-        1. Parse Marriott's explicit expiration notice (e.g. ``Expires Jun 2028``,
-           ``Expires Jun 24, 2028``, or Korean ``만료`` text) from the activity
-           page, or from the dashboard HTML (``fallback_html``) if captured.
-        2. Fall back to 24 months after the latest qualifying activity date
+        1. Parse Marriott's explicit expiration notice (e.g. ``Keep your points
+           from expiring ... by Feb 27, 2028``, ``Expires Jun 2028``,
+           ``Expires Jun 24, 2028``, ``Your points expired on ...``, or Korean
+           ``만료`` text) from the activity page, or from the dashboard HTML
+           (``fallback_html``) if captured.
+        2. Parse Marriott's explicit ``Your last qualifying activity was on
+           <DATE>`` notice and add 24 months.
+        3. Fall back to 24 months after the latest qualifying activity date
            extracted from visible activity records (ignoring scripts, URLs, and
            non-activity page text).
-        3. Return ``None`` if neither signal is present.
+        4. Return ``None`` if no signal is present.
         """
         explicit_date = self.extract_marriott_expiration(html)
         if explicit_date is not None:
@@ -313,6 +509,10 @@ class MarriottPlugin(ProviderPlugin):
             explicit_date = self.extract_marriott_expiration(fallback_html)
             if explicit_date is not None:
                 return explicit_date
+
+        last_qualifying = self._extract_last_qualifying_activity_notice(html, today=today)
+        if last_qualifying is not None:
+            return add_months(last_qualifying, 24)
 
         last_activity = extract_latest_activity_date(html, today=today)
         if last_activity is not None:
@@ -494,6 +694,15 @@ class MarriottPlugin(ProviderPlugin):
                     })
 
         return certificates
+
+    def _wait_for_activity_hydration(self, sb) -> None:
+        """Wait briefly for Marriott's lazy-loaded myActivity skeleton loaders to clear."""
+        try:
+            skeleton_sel = "[data-testid='myActivity'] [data-testid='account-SkeletonLoaderV2']"
+            if sb.is_element_visible(skeleton_sel):
+                sb.wait_for_element_not_visible(skeleton_sel, timeout=8)
+        except Exception:
+            pass
 
     def _wait_for_earned_rewards(self, sb) -> None:
         """Wait briefly for Marriott's lazy-loaded InsideItem rows to hydrate."""
@@ -716,6 +925,7 @@ class MarriottPlugin(ProviderPlugin):
                 activity_url = f"https://www.marriott.com{lang_prefix}/loyalty/myAccount/activity.mi"
                 sb.open(activity_url)
                 sb.sleep(6)
+                self._wait_for_activity_hydration(sb)
                 self._wait_for_earned_rewards(sb)
                 
                 if self._check_for_mfa(sb):
@@ -820,6 +1030,7 @@ class MarriottPlugin(ProviderPlugin):
                 activity_url = f"https://www.marriott.com{lang_prefix}/loyalty/myAccount/activity.mi"
                 sb.open(activity_url)
                 sb.sleep(6)
+                self._wait_for_activity_hydration(sb)
                 self._wait_for_earned_rewards(sb)
 
                 activity_html = sb.get_page_source()

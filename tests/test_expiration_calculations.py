@@ -350,6 +350,221 @@ class TestMarriottExpirationParsing(unittest.TestCase):
         result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 14))
         self.assertIsNone(result)
 
+    def test_marriott_activity_message_exact_issue84_regression(self):
+        """Issue #84 v1.4.5 regression: Marriott myActivity shows activityMessage
+        ('Keep your points from expiring... by Feb 27, 2028. Your last qualifying
+        activity was on Feb 27, 2026.') while the default 3-month table is empty."""
+        plugin = self._get_plugin()
+        html = """
+        <html>
+          <head>
+            <script>var dataLayer = {"mr_prof_points_balance":"48159"};</script>
+          </head>
+          <body>
+            <div data-component-name="o-account-memberStatus" data-testid="memberStatus">
+              <div class="d-none d-md-block">
+                <div data-testid="ui-library-Text">Expires</div>
+                <h3>48,159 Points</h3>
+              </div>
+            </div>
+            <div data-component-name="o-account-myActivity" data-testid="myActivity" id="recent-activities">
+              <div class="container px-0">
+                <p>Keep your points from expiring. Simply earn or redeem points on any
+                  <a href="/loyalty/terms/default.mi#earn" target="_self"><u>qualifying activity</u></a>*
+                  by Feb 27, 2028. Your last qualifying activity was on Feb 27, 2026.<br />
+                </p>
+                <p>No account activity posted for the past 30 days. If your last stay was 10 or more days ago and we missed it, please let us know.</p>
+              </div>
+              <div class="filter-bar">Filter: All Types | Last 3 Months</div>
+              <p>You have no account activity to show for the last 3 months.</p>
+            </div>
+            <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+            <footer><span>Points Expiration</span></footer>
+          </body>
+        </html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2028, 2, 27))
+
+    def test_marriott_exact_day_activity_message_beats_month_only_eyebrow(self):
+        """When both month-only 'Expires Feb 2028' and exact-day activityMessage
+        'by Feb 27, 2028' are present, the exact day takes precedence."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div data-component-name="o-account-memberStatus">
+            <div class="d-none d-md-block">
+              <div data-testid="ui-library-Text">Expires Feb 2028</div>
+              <h3>45,000 Points</h3>
+            </div>
+          </div>
+          <div data-component-name="o-account-myActivity" data-testid="myActivity" id="recent-activities">
+            <p>Keep your points from expiring. Simply earn or redeem points on any
+              <a href="/loyalty/terms/default.mi#earn"><u>qualifying activity</u></a>*
+              by Feb 27, 2028. Your last qualifying activity was on Feb 27, 2026.</p>
+          </div>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2028, 2, 27))
+
+    def test_marriott_before_expiry_treatment_with_free_nights_copy(self):
+        """Marriott's beforeExpiryTreatment mentions 'progress towards free nights'
+        and 'by earning' before 'by Feb 27, 2027' (with NBSP); it must still parse."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div data-component-name="o-account-myActivity" data-testid="myActivity" id="recent-activities">
+            <p><b>Your points are about to expire.&nbsp;</b></p>
+            <p>Don&#39;t lose progress towards free nights and once-in-a-lifetime experiences.
+              Keep your points from expiring by earning or redeeming them on any
+              <a title="qualifying activity" href="/loyalty/terms/default.mi#earn"><u>qualifying activity</u></a>&nbsp;by Feb 27, 2027.</p>
+          </div>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2027, 2, 27))
+
+    def test_marriott_points_expired_treatment(self):
+        """Marriott's pointsExpiredTreatment ('Your points expired on Jan 15, 2026')."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div data-component-name="o-account-myActivity" data-testid="myActivity" id="recent-activities">
+            <p><b>Your points expired on&nbsp;Jan 15, 2026</b></p>
+            <p>There&#39;s been no&nbsp;<a href="/loyalty/terms/default.mi#earn"><u>qualifying activity</u></a> on your account for 24 months.</p>
+          </div>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2026, 1, 15))
+
+    def test_marriott_last_qualifying_activity_notice_without_expiry_deadline(self):
+        """If only 'Your last qualifying activity was on Feb 27, 2026.' is present,
+        infer 24 months from that date while ignoring Book Again URLs."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div data-testid="myActivity" id="recent-activities">
+            <p>Your last qualifying activity was on Feb 27, 2026.</p>
+            <p>You have no account activity to show for the last 3 months.</p>
+          </div>
+          <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2028, 2, 27))
+
+    def test_marriott_member_status_with_sibling_credit_card_badge(self):
+        """A sibling 'Marriott Bonvoy Credit Card' label in the outer memberStatus
+        wrapper must not suppress the points-adjacent 'Expires Jun 2028' eyebrow."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <div class="member-status-outer-container">
+            <div>Hi, Member</div>
+            <div>Marriott Bonvoy Credit Card</div>
+            <div class="member-status-v2__detail">
+              <div class="d-none d-md-block">
+                <div data-component-name="a-ui-library-Text" data-testid="ui-library-Text">Expires Jun 2028</div>
+                <h3>48,159 Points</h3>
+                <a href="https://marriott.pxf.io/c/1/2/3">Buy Points</a>
+              </div>
+            </div>
+          </div>
+        </body></html>
+        """
+        result = plugin._extract_expiration_date(html, today=datetime(2026, 12, 17))
+        self.assertEqual(result, datetime(2028, 6, 30))
+
+    def test_marriott_one_line_free_night_award_points_expires_rejected(self):
+        """A single-line Free Night Award expiry mentioning 'Points' must not be
+        mistaken for points balance expiration."""
+        plugin = self._get_plugin()
+        html = """
+        <html><body>
+          <p>Free Night Award up to 35,000 Points expires Dec 2026</p>
+        </body></html>
+        """
+        self.assertIsNone(plugin._extract_expiration_date(html, today=datetime(2026, 12, 17)))
+
+    def test_marriott_recent_activities_table_posted_earnings_headers(self):
+        """Marriott's activity table with POSTED/TYPE/DESCRIPTION/EARNINGS headers
+        (both <table> and <div> flex rows) extracts Feb 27, 2026 -> Feb 27, 2028."""
+        plugin = self._get_plugin()
+        today = datetime(2026, 12, 17)
+
+        html_table = """
+        <html><body>
+          <div id="recent-activities">
+            <table>
+              <thead>
+                <tr><th>POSTED</th><th>TYPE</th><th>DESCRIPTION</th><th>EARNINGS</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Feb 27, 2026</td><td></td><td>PARTNER RIDE</td><td>+ 67 Points</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+        </body></html>
+        """
+        self.assertEqual(plugin._extract_expiration_date(html_table, today=today), datetime(2028, 2, 27))
+
+        html_div_rows = """
+        <html><body>
+          <div id="recent-activities" data-testid="myActivity">
+            <div class="activity-row">
+              <div>Feb 27, 2026</div>
+              <div>PARTNER RIDE</div>
+              <div>+ 67 Points</div>
+            </div>
+          </div>
+          <a href="https://www.marriott.com/search?fromDate=2026-12-14&toDate=2026-12-15">Book Again</a>
+        </body></html>
+        """
+        self.assertEqual(plugin._extract_expiration_date(html_div_rows, today=today), datetime(2028, 2, 27))
+
+    def test_marriott_korean_activity_message_and_last_activity(self):
+        """Korean Marriott activityMessage and last qualifying activity sentences."""
+        plugin = self._get_plugin()
+        today = datetime(2026, 12, 17)
+
+        html_msg = """
+        <html><body>
+          <div id="recent-activities">
+            <p>포인트 만료를 방지하려면 2028년 2월 27일까지 적격 활동을 통해 포인트를 적립하거나 사용하세요.</p>
+          </div>
+        </body></html>
+        """
+        self.assertEqual(plugin._extract_expiration_date(html_msg, today=today), datetime(2028, 2, 27))
+
+        html_last = """
+        <html><body>
+          <div id="recent-activities">
+            <p>마지막 적격 활동일: 2026년 2월 27일</p>
+          </div>
+        </body></html>
+        """
+        self.assertEqual(plugin._extract_expiration_date(html_last, today=today), datetime(2028, 2, 27))
+
+    def test_marriott_wait_for_activity_hydration_clears_skeleton_loader(self):
+        """_wait_for_activity_hydration waits only when myActivity skeleton loaders are visible."""
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        skeleton_sel = "[data-testid='myActivity'] [data-testid='account-SkeletonLoaderV2']"
+
+        sb_loading = MagicMock()
+        sb_loading.is_element_visible.return_value = True
+        plugin._wait_for_activity_hydration(sb_loading)
+        sb_loading.wait_for_element_not_visible.assert_called_once_with(skeleton_sel, timeout=8)
+
+        sb_ready = MagicMock()
+        sb_ready.is_element_visible.return_value = False
+        plugin._wait_for_activity_hydration(sb_ready)
+        sb_ready.wait_for_element_not_visible.assert_not_called()
+
 
 class TestHiltonAndParsingActivityDates(unittest.TestCase):
     """Regression tests for Issue #84 comment #7722173627 (Hilton & parsing.py)."""
@@ -498,6 +713,372 @@ class TestHiltonAndParsingActivityDates(unittest.TestCase):
         </body></html>
         """
         self.assertEqual(plugin._extract_last_activity_date(html, today=today), datetime(2026, 11, 3))
+
+    def test_hilton_real_nextjs_layout_hero_h1_and_previous_activity_section(self):
+        """Issue #84 v1.4.5 regression: real Hilton /guest/activity/ DOM puts <h1>Activity</h1>
+        in a top hero <div class='container-fluid'> separate from <section><p>Previous activity</p>
+        <div data-testid='other-row-...'>. The hero must not hijack scoping and return None."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html>
+          <head>
+            <script id="__NEXT_DATA__" type="application/json">
+              {"props":{"pageProps":{"generatedAt":"2026-12-14","defaultArrival":"2026-12-14"}}}
+            </script>
+          </head>
+          <body>
+            <div class="osc-nav-drawer surface-base">
+              <p>Silver Status</p>
+              <p>75,000 Points total</p>
+              <p>Member since May 2019</p>
+            </div>
+            <main>
+              <div class="w-full py-4 lg:mb-6">
+                <div class="container-fluid">
+                  <h1>Activity</h1>
+                  <div data-testid="userInfo">
+                    <div>Hi, Alex</div>
+                    <div>Silver member</div>
+                    <div>75,000</div>
+                    <div>Total Points</div>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="container-fluid mt-4 grid grid-cols-12">
+                  <div>Results 1-2 of 2</div>
+                  <div>
+                    <p>Filters</p>
+                    <p>Date range</p>
+                    <select><option>All</option><option>Past 12 Months</option></select>
+                    <p>We can show up to 12 months of past activity.</p>
+                    <label>Upcoming stays</label>
+                    <label>Canceled stays</label>
+                  </div>
+                  <div class="relative col-span-12 lg:col-span-9">
+                    <button>Print</button>
+                    <section>
+                      <p class="font-bold">Previous activity</p>
+                      <div class="relative mb-4 flex flex-col rounded-sm bg-light" data-testid="other-row-01b6b934cb9fb869">
+                        <div class="mx-2 grid md:grid-cols-12">
+                          <div class="flex flex-col md:col-span-3">
+                            <div class="flex items-center">
+                              <span class="sr-only">May 15, 2026 through May 15, 2026 for 0 nights</span>
+                              <span aria-hidden="true">
+                                <span class="osc-date-picker-button">15</span>
+                                <span>May</span><span>Fri</span>
+                              </span>
+                            </div>
+                          </div>
+                          <div class="py-2 md:col-span-9">
+                            <p>AMEX CARD POINTS ON ELIGIBLE SPEND</p>
+                            <p>Points earned</p>
+                            <p>+3,351</p>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="relative mb-4 flex flex-col rounded-sm bg-light" data-testid="other-row-295e59c1fed9ff89">
+                        <div class="mx-2 grid md:grid-cols-12">
+                          <div class="flex flex-col md:col-span-3">
+                            <div class="flex items-center">
+                              <span class="sr-only">September 14, 2025 through September 14, 2025 for 0 nights</span>
+                              <span aria-hidden="true">
+                                <span class="osc-date-picker-button">14</span>
+                                <span>Sep</span><span>Sun</span>
+                              </span>
+                            </div>
+                          </div>
+                          <div class="py-2 md:col-span-9">
+                            <p>AMEX CARD POINTS ON ELIGIBLE SPEND</p>
+                            <p>Points earned</p>
+                            <p>+2,961</p>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              </div>
+            </main>
+            <footer>© 2026 Hilton</footer>
+          </body>
+        </html>
+        """
+        last_activity = plugin._extract_last_activity_date(html, today=today)
+        self.assertEqual(last_activity, datetime(2026, 5, 15))
+        self.assertEqual(plugin.calculate_expiration(75000, "Silver", last_activity), datetime(2028, 5, 15))
+
+    def test_hilton_previous_activity_hotel_stay_variants_and_canceled_two_column_row(self):
+        """Issue #84 v1.4.5 regression: all Hilton hotel stay card date formats
+        (through-range sr-only, ordinal 'of' fullA11yDate sr-only, aria-label only,
+        and yearless '1 NOV SUN / 3 NOV TUE' visual badge) must extract Nov 3, 2026
+        while ignoring 2-column Canceled stays, Upcoming activity sections, and
+        Book Again URLs."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+
+        def _build_page(stay_date_markup: str, extra_right_markup: str = "") -> str:
+            return f"""
+            <html>
+              <head>
+                <script id="__NEXT_DATA__" type="application/json">
+                  {{"generatedAt":"2026-12-14","arrivalDate":"2026-12-14"}}
+                </script>
+              </head>
+              <body>
+                <main>
+                  <div class="container-fluid">
+                    <h1>Activity</h1>
+                    <div data-testid="userInfo">Hi, Jordan | Diamond member | 92,000 Total Points</div>
+                  </div>
+                  <div class="grid">
+                    <div>
+                      <p>Filters</p>
+                      <p>Date range</p>
+                      <p>We can show up to 12 months of past activity.</p>
+                    </div>
+                    <div>
+                      <section>
+                        <p class="font-bold">Upcoming activity</p>
+                        <div class="relative mb-4 flex flex-col" data-testid="stay-row-upcoming99">
+                          <div class="grid">
+                            <div class="flex items-center">
+                              <span class="sr-only">December 14, 2026 through December 16, 2026 for 2 nights</span>
+                              <span class="osc-date-picker-button">14</span><span>DEC</span><span>MON</span>
+                              <span class="osc-date-picker-button">16</span><span>DEC</span><span>WED</span>
+                            </div>
+                            <div>
+                              <p>Hilton Midtown</p>
+                              <p>Upcoming stay</p>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                      <section>
+                        <p class="font-bold">Previous activity</p>
+                        <div class="relative mb-4 flex flex-col" data-testid="stay-row-canceled88">
+                          <div class="grid">
+                            <div class="flex items-center">
+                              <span class="sr-only">December 10, 2026 through December 12, 2026 for 2 nights</span>
+                              <span class="osc-date-picker-button">10</span><span>DEC</span><span>THU</span>
+                              <span class="osc-date-picker-button">12</span><span>DEC</span><span>SAT</span>
+                            </div>
+                            <div>
+                              <p>Hilton Downtown</p>
+                              <p>Canceled stay</p>
+                              <p>Points refunded</p>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="relative mb-4 flex flex-col" data-testid="stay-row-hampton77">
+                          <div class="grid">
+                            <div class="flex flex-col">
+                              <div class="flex items-center">
+                                {stay_date_markup}
+                              </div>
+                              <p>2 nights</p>
+                            </div>
+                            <div>
+                              <p>Hampton Inn Downtown</p>
+                              {extra_right_markup}
+                              <a href="https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=SFOGI&arrivalDate=2026-12-14&departureDate=2026-12-15">
+                                Book again
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                </main>
+              </body>
+            </html>
+            """
+
+        variants = [
+            (
+                "sr-only through range",
+                '<span class="sr-only">November 1, 2026 through November 3, 2026 for 2 nights</span>'
+                '<span class="osc-date-picker-button">1</span><span>NOV</span><span>SUN</span>'
+                '<span class="osc-date-picker-button">3</span><span>NOV</span><span>TUE</span>',
+                "<p>Points earned</p><p>+8,400</p>",
+            ),
+            (
+                "sr-only fullA11yDate ordinal-of",
+                '<span class="sr-only">1st of November, 2026 to 3rd of November, 2026</span>'
+                '<span class="osc-date-picker-button">1</span><span>NOV</span><span>SUN</span>'
+                '<span class="osc-date-picker-button">3</span><span>NOV</span><span>TUE</span>',
+                "<p>Points earned</p><p>+8,400</p>",
+            ),
+            (
+                "aria-label linkA11y without sr-only",
+                '<span class="osc-date-picker-button">1</span><span>NOV</span><span>SUN</span>'
+                '<span class="osc-date-picker-button">3</span><span>NOV</span><span>TUE</span>',
+                '<a aria-label="View receipt Hampton Inn Downtown 1st of November, 2026 to 3rd of November, 2026" href="/receipt">View receipt</a>',
+            ),
+            (
+                "yearless visual badge only",
+                '<span class="osc-date-picker-button">1</span><span>NOV</span><span>SUN</span>'
+                '<span class="osc-date-picker-button">3</span><span>NOV</span><span>TUE</span>',
+                "<p>View receipt</p>",
+            ),
+        ]
+
+        for label, date_markup, right_markup in variants:
+            with self.subTest(variant=label):
+                page = _build_page(date_markup, right_markup)
+                last_act = plugin._extract_last_activity_date(page, today=today)
+                self.assertEqual(last_act, datetime(2026, 11, 3))
+                self.assertEqual(plugin.calculate_expiration(92000, "Diamond", last_act), datetime(2028, 11, 3))
+
+    def test_hilton_yearless_stay_newer_than_year_bearing_amex_row(self):
+        """A newer yearless stay card must not be shadowed by an older year-bearing row,
+        and an older year-bearing row from 2024 must keep its explicit year."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+
+        html_mixed = """
+        <html><body><main>
+          <section>
+            <p class="font-bold">Previous activity</p>
+            <div data-testid="stay-row-1">
+              <span class="osc-date-picker-button">1</span><span>NOV</span><span>SUN</span>
+              <span class="osc-date-picker-button">3</span><span>NOV</span><span>TUE</span>
+              <p>2 nights</p>
+              <p>Hampton Inn</p>
+            </div>
+            <div data-testid="other-row-2">
+              <span class="sr-only">May 15, 2026 through May 15, 2026 for 0 nights</span>
+              <p>AMEX CARD POINTS ON ELIGIBLE SPEND</p>
+              <p>Points earned +3,351</p>
+            </div>
+          </section>
+        </main></body></html>
+        """
+        self.assertEqual(plugin._extract_last_activity_date(html_mixed, today=today), datetime(2026, 11, 3))
+
+        # An explicit 2024 row that also carries "15 May Wed" must keep 2024, not infer 2026.
+        html_old_explicit = """
+        <html><body><main>
+          <section>
+            <p class="font-bold">Previous activity</p>
+            <div data-testid="other-row-old">
+              <span class="sr-only">May 15, 2024 through May 15, 2024 for 0 nights</span>
+              <span>15</span><span>May</span><span>Wed</span>
+              <p>AMEX CARD POINTS</p>
+              <p>Points earned +1,000</p>
+            </div>
+          </section>
+        </main></body></html>
+        """
+        self.assertEqual(plugin._extract_last_activity_date(html_old_explicit, today=today), datetime(2024, 5, 15))
+
+    def test_hilton_yearless_cross_year_boundary_and_canceled_exclusion(self):
+        """Yearless Dec 29-31 stay viewed in Jan 2026 resolves to Dec 31, 2025,
+        while a canceled yearless Jan 2026 stay is ignored."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 1, 15)
+        html = """
+        <html><body><main>
+          <section>
+            <p class="font-bold">Previous activity</p>
+            <div data-testid="stay-row-canceled">
+              <span>10</span><span>JAN</span><span>SAT</span>
+              <span>12</span><span>JAN</span><span>MON</span>
+              <p>Canceled stay</p>
+              <p>Points refunded</p>
+            </div>
+            <div data-testid="stay-row-dec">
+              <span>29</span><span>DEC</span><span>MON</span>
+              <span>31</span><span>DEC</span><span>WED</span>
+              <p>2 nights</p>
+              <p>Hilton Garden Inn</p>
+            </div>
+          </section>
+        </main></body></html>
+        """
+        self.assertEqual(plugin._extract_last_activity_date(html, today=today), datetime(2025, 12, 31))
+
+    def test_parsing_ordinal_and_of_dates_do_not_shadow_with_month_end(self):
+        """Ordinal/of full dates must not also match as Month-Year (month-end)."""
+        from plugins.parsing import extract_latest_date
+
+        today = datetime(2026, 12, 14)
+        self.assertEqual(extract_latest_date("<div>3rd of November 2026</div>", today=today), datetime(2026, 11, 3))
+        self.assertEqual(
+            extract_latest_date("<div>1st of November, 2026 to 3rd of November, 2026</div>", today=today),
+            datetime(2026, 11, 3),
+        )
+        self.assertEqual(extract_latest_date("<div>Nov 1st - 3rd, 2026</div>", today=today), datetime(2026, 11, 3))
+        self.assertEqual(extract_latest_date("<div>Sept 14, 2026</div>", today=today), datetime(2026, 9, 14))
+
+    def test_two_column_classless_canceled_stay_does_not_leak_or_taint_valid_stay(self):
+        """Even without row/card CSS classes, a 2-column canceled stay must be rejected
+        without disqualifying a valid sibling stay in the same section."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html><body><main>
+          <section>
+            <h2>Past Stays</h2>
+            <div>
+              <div><span>Nov 1 - Nov 3, 2026</span></div>
+              <div><span>Hampton Inn</span><span>+5,000 Points</span></div>
+            </div>
+            <div>
+              <div><span>Dec 10 - Dec 12, 2026</span></div>
+              <div><span>Hilton Downtown</span><span>Canceled stay</span></div>
+            </div>
+          </section>
+        </main></body></html>
+        """
+        self.assertEqual(plugin._extract_last_activity_date(html, today=today), datetime(2026, 11, 3))
+
+    def test_hilton_only_upcoming_and_canceled_stays_returns_none(self):
+        """When only upcoming and canceled stays exist, return None (Expiry at Risk)."""
+        from plugins.hilton import HiltonHonorsPlugin
+
+        plugin = HiltonHonorsPlugin()
+        today = datetime(2026, 12, 14)
+        html = """
+        <html><body><main>
+          <div class="container-fluid">
+            <h1>Activity</h1>
+            <div data-testid="userInfo">Hi, Alex | Member | 5,000 Total Points</div>
+          </div>
+          <section>
+            <p class="font-bold">Upcoming activity</p>
+            <div data-testid="stay-row-up">
+              <span class="sr-only">December 14, 2026 through December 16, 2026 for 2 nights</span>
+              <p>Upcoming stay</p>
+            </div>
+          </section>
+          <section>
+            <p class="font-bold">Previous activity</p>
+            <div data-testid="stay-row-cancel">
+              <div class="flex items-center">
+                <span class="sr-only">December 10, 2026 through December 12, 2026 for 2 nights</span>
+              </div>
+              <div>
+                <p>Canceled stay</p>
+                <p>Points refunded</p>
+              </div>
+            </div>
+          </section>
+        </main></body></html>
+        """
+        self.assertIsNone(plugin._extract_last_activity_date(html, today=today))
 
 
 class TestFormatTimeRemaining(unittest.TestCase):

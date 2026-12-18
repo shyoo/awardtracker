@@ -24,29 +24,53 @@ _NON_ACTIVITY_CONTAINER_RE = re.compile(
     r'(?:^|[-_\s])(?:'
     r'nav-drawer|navbar|banner|promo|promotion|offer|marketing|'
     r'cookie|modal|upcoming|cancell?ed|no-activity|empty-state|'
-    r'date-picker|datepicker|booking-widget|search-widget'
+    r'date-picker(?!-button\b)|datepicker|booking-widget|search-widget'
     r')(?:$|[-_\s])',
     re.IGNORECASE,
 )
+_NON_ACTIVITY_SECTION_HEADING_RE = re.compile(
+    r'^(?:upcoming\s+(?:activit(?:y|ies)|stays?|reservations?|trips?)|'
+    r'cancell?ed\s+(?:stays?|reservations?|activit(?:y|ies)))$',
+    re.IGNORECASE,
+)
 _ACTIVITY_CONTAINER_RE = re.compile(
-    r'activity|past[-_]?stay|stay[-_]?(?:card|item|row|list|history)|'
+    r'activit(?:y|ies)|past[-_]?stay|previous[-_]?(?:stay|activity)|'
+    r'(?:other|stay|past|previous|activity|point)[-_]row(?:[-_]|$)|'
+    r'stay[-_]?(?:card|item|row|list|history)|'
     r'transaction|points[-_]?(?:activity|history)|account[-_]?history',
     re.IGNORECASE,
 )
 _ACTIVITY_HEADING_RE = re.compile(
-    r'^(?:all\s+|recent\s+|account\s+|points\s+|other\s+)?'
-    r'(?:activity|past\s+stays?|stays?|transactions?|transaction\s+history|points\s+activity|'
+    r'^(?:all\s+|recent\s+|account\s+|points\s+|other\s+|previous\s+|past\s+)?'
+    r'(?:activit(?:y|ies)|past\s+stays?|previous\s+stays?|stays?|'
+    r'transactions?|transaction\s+history|points\s+activity|'
     r'최근\s*활동|포인트\s*활동|활동\s*내역|적립\s*내역)$',
     re.IGNORECASE,
 )
 _ACTIVITY_RECORD_ATTR_RE = re.compile(
-    r'activity|stay|transaction|history|card|item|row',
+    r'(?:^|[-_\s])(?:activit(?:y|ies)|stay|stays|transaction|transactions|'
+    r'history|card|item|row|entry|record)(?:$|[-_\s])',
+    re.IGNORECASE,
+)
+_ROW_DISQUALIFY_RE = re.compile(
+    r'\b(?:'
+    r'cancell?ed|cancellation\s*#|'
+    r'points?\s+refunded|reservation\s+has\s+been\s+cancell?ed|'
+    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|activity)|'
+    r'pending\s+stay|'
+    r'after\s+you\s+complete\s+your\s+stay|'
+    r'must\s+qualify\s+as\s+eligible\s+to\s+earn\s+points?'
+    r')\b',
     re.IGNORECASE,
 )
 _SKIP_RECORD_RE = re.compile(
     r'\b(?:'
-    r'cancell?ed|'
-    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips)|'
+    r'cancell?ed|cancellation\s*#|'
+    r'points?\s+refunded|reservation\s+has\s+been\s+cancell?ed|'
+    r'upcoming\s+(?:stay|stays|reservation|reservations|trip|trips|activity)|'
+    r'pending\s+stay|'
+    r'after\s+you\s+complete\s+your\s+stay|'
+    r'must\s+qualify\s+as\s+eligible\s+to\s+earn\s+points?|'
     r'showing\s+activity|filter\s+by|date\s+range|statement\s+as\s+of|'
     r'book\s+(?:by|between)|offer\s+(?:ends|valid|expires)|'
     r'register\s+(?:now|by)|apply\s+(?:now|by)|learn\s+more|'
@@ -81,8 +105,15 @@ _URL_RE = re.compile(r'https?://\S+', re.IGNORECASE)
 
 _MONTHS = (
     r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|'
-    r'Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
+    r'Jul(?:y)?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
 )
+
+
+def _normalize_month(m_str: str) -> str:
+    clean = m_str.rstrip('.')
+    if clean.lower() == 'sept':
+        return 'Sep'
+    return clean
 
 
 def parse_int(text: str) -> Optional[int]:
@@ -167,52 +198,69 @@ def _extract_dates_from_text(text: str, today: datetime) -> List[datetime]:
         if not line:
             continue
 
-        # 1a. Same-month range: Month D1 - D2, YYYY (e.g. Nov 1 - 3, 2026) -> checkout day D2
-        pattern_month_range = rf'\b({_MONTHS})[ \t]+\d{{1,2}}[ \t]*[-–—][ \t]*(\d{{1,2}}),?[ \t]+(20\d{{2}})\b'
+        # Track spans matched by full-day date patterns so month-only fallbacks
+        # cannot re-match the month/year suffix of an already-parsed full date
+        # (e.g. "3rd of November 2026" must not also parse "November 2026" as Nov 30).
+        full_spans: List[tuple] = []
+
+        # 1a. Same-month range: Month D1 - D2, YYYY (e.g. Nov 1 - 3, 2026, Nov 1st - 3rd, 2026) -> checkout day D2
+        pattern_month_range = (
+            rf'\b({_MONTHS})\.?[ \t]+\d{{1,2}}(?:st|nd|rd|th)?[ \t]*[-–—][ \t]*'
+            rf'(\d{{1,2}})(?:st|nd|rd|th)?,?[ \t]+(20\d{{2}})\b'
+        )
         for m in re.finditer(pattern_month_range, line, re.IGNORECASE):
-            m_str, d_str, y_str = m.group(1), m.group(2), m.group(3)
+            m_str, d_str, y_str = _normalize_month(m.group(1)), m.group(2), m.group(3)
             for fmt in ('%b %d %Y', '%B %d %Y'):
                 try:
                     dt = datetime.strptime(f"{m_str} {d_str} {y_str}", fmt)
+                    full_spans.append(m.span())
                     if dt <= today:
                         dates.append(dt)
                     break
                 except ValueError:
                     pass
 
-        # 1b. Day range before month: D1 - D2 Month YYYY (e.g. 1 - 3 Nov 2026) -> checkout day D2
-        pattern_day_range = rf'\b\d{{1,2}}[ \t]*[-–—][ \t]*(\d{{1,2}})[ \t]+({_MONTHS}),?[ \t]+(20\d{{2}})\b'
+        # 1b. Day range before month: D1 - D2 [of] Month[,] YYYY (e.g. 1 - 3 Nov 2026, 1st - 3rd of November, 2026) -> checkout day D2
+        pattern_day_range = (
+            rf'\b\d{{1,2}}(?:st|nd|rd|th)?[ \t]*[-–—][ \t]*(\d{{1,2}})(?:st|nd|rd|th)?'
+            rf'[ \t]+(?:of[ \t]+)?({_MONTHS})\.?,?[ \t]+(20\d{{2}})\b'
+        )
         for m in re.finditer(pattern_day_range, line, re.IGNORECASE):
-            d_str, m_str, y_str = m.group(1), m.group(2), m.group(3)
+            d_str, m_str, y_str = m.group(1), _normalize_month(m.group(2)), m.group(3)
             for fmt in ('%d %b %Y', '%d %B %Y'):
                 try:
                     dt = datetime.strptime(f"{d_str} {m_str} {y_str}", fmt)
+                    full_spans.append(m.span())
                     if dt <= today:
                         dates.append(dt)
                     break
                 except ValueError:
                     pass
 
-        # 1. Full dates: Month DD, YYYY (e.g. Mar 15, 2025, March 15, 2025)
-        pattern_month_day = rf'\b({_MONTHS})[ \t]+(\d{{1,2}}),?[ \t]+(20\d{{2}})\b'
+        # 1. Full dates: Month DD, YYYY (e.g. Mar 15, 2025, March 15, 2025, Nov 3rd, 2026)
+        pattern_month_day = rf'\b({_MONTHS})\.?[ \t]+(\d{{1,2}})(?:st|nd|rd|th)?,?[ \t]+(20\d{{2}})\b'
         for m in re.finditer(pattern_month_day, line, re.IGNORECASE):
-            m_str, d_str, y_str = m.group(1), m.group(2), m.group(3)
+            m_str, d_str, y_str = _normalize_month(m.group(1)), m.group(2), m.group(3)
             for fmt in ('%b %d %Y', '%B %d %Y'):
                 try:
                     dt = datetime.strptime(f"{m_str} {d_str} {y_str}", fmt)
+                    full_spans.append(m.span())
                     if dt <= today:
                         dates.append(dt)
                     break
                 except ValueError:
                     pass
 
-        # 2. Full dates: DD Month YYYY (e.g. 15 Mar 2025, 15 March 2025)
-        pattern_day_month = rf'\b(\d{{1,2}})[ \t]+({_MONTHS}),?[ \t]+(20\d{{2}})\b'
+        # 2. Full dates: DD [of] Month[,] YYYY (e.g. 15 Mar 2025, 3rd of November, 2026)
+        pattern_day_month = (
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?({_MONTHS})\.?,?[ \t]+(20\d{{2}})\b'
+        )
         for m in re.finditer(pattern_day_month, line, re.IGNORECASE):
-            d_str, m_str, y_str = m.group(1), m.group(2), m.group(3)
+            d_str, m_str, y_str = m.group(1), _normalize_month(m.group(2)), m.group(3)
             for fmt in ('%d %b %Y', '%d %B %Y'):
                 try:
                     dt = datetime.strptime(f"{d_str} {m_str} {y_str}", fmt)
+                    full_spans.append(m.span())
                     if dt <= today:
                         dates.append(dt)
                     break
@@ -220,49 +268,62 @@ def _extract_dates_from_text(text: str, today: datetime) -> List[datetime]:
                     pass
 
         # 3. ISO / Dash dates: YYYY-MM-DD (e.g. 2025-03-15)
-        for m in re.findall(r'\b(20\d{2}-\d{2}-\d{2})\b', line):
+        for m in re.finditer(r'\b(20\d{2}-\d{2}-\d{2})\b', line):
             try:
-                dt = datetime.strptime(m, "%Y-%m-%d")
+                dt = datetime.strptime(m.group(1), "%Y-%m-%d")
+                full_spans.append(m.span())
                 if dt <= today:
                     dates.append(dt)
             except Exception:
                 pass
 
         # 4. Dot / YYYY-first slash dates: YYYY.MM.DD (e.g. 2025.03.15 or 2025. 03. 15) or YYYY/MM/DD
-        for m in re.findall(r'\b20\d{2}[ \t]*[./][ \t]*\d{1,2}[ \t]*[./][ \t]*\d{1,2}\b', line):
+        for m in re.finditer(r'\b20\d{2}[ \t]*[./][ \t]*\d{1,2}[ \t]*[./][ \t]*\d{1,2}\b', line):
             try:
-                clean = re.sub(r'\s+', '', m)
+                clean = re.sub(r'\s+', '', m.group(0))
                 parts = re.split(r'[./]', clean)
                 dt = datetime(int(parts[0]), int(parts[1]), int(parts[2]))
+                full_spans.append(m.span())
                 if dt <= today:
                     dates.append(dt)
             except Exception:
                 pass
 
         # 5. Slash dates: MM/DD/YYYY or M/D/YYYY (e.g. 03/15/2025, 3/15/2025)
-        for m in re.findall(r'\b(\d{1,2}/\d{1,2}/20\d{2})\b', line):
+        for m in re.finditer(r'\b(\d{1,2}/\d{1,2}/20\d{2})\b', line):
             try:
-                dt = datetime.strptime(m, "%m/%d/%Y")
+                dt = datetime.strptime(m.group(1), "%m/%d/%Y")
+                full_spans.append(m.span())
                 if dt <= today:
                     dates.append(dt)
             except Exception:
                 pass
 
         # 6. Korean full dates: YYYY년 MM월 DD일
-        for m in re.findall(r'20\d{2}[ \t]*년[ \t]*\d{1,2}[ \t]*월[ \t]*\d{1,2}[ \t]*일', line):
+        for m in re.finditer(r'20\d{2}[ \t]*년[ \t]*\d{1,2}[ \t]*월[ \t]*\d{1,2}[ \t]*일', line):
             try:
-                nums = re.findall(r'\d+', m)
+                nums = re.findall(r'\d+', m.group(0))
                 if len(nums) == 3:
                     dt = datetime(int(nums[0]), int(nums[1]), int(nums[2]))
+                    full_spans.append(m.span())
                     if dt <= today:
                         dates.append(dt)
             except Exception:
                 pass
 
+        if full_spans:
+            chars = list(line)
+            for s, e in full_spans:
+                for idx in range(s, e):
+                    chars[idx] = " "
+            masked_line = "".join(chars)
+        else:
+            masked_line = line
+
         # 7. Month-Year only: Month YYYY (e.g. Mar 2025, March 2025)
-        pattern_month_year = rf'(?<!\d )(?<!\d)\b({_MONTHS})[ \t]+(20\d{{2}})(?![ \t]*\d)'
-        for m in re.finditer(pattern_month_year, line, re.IGNORECASE):
-            m_str, y_str = m.group(1), m.group(2)
+        pattern_month_year = rf'(?<!\d )(?<!\d)\b({_MONTHS})\.?[ \t]+(20\d{{2}})(?![ \t]*\d)'
+        for m in re.finditer(pattern_month_year, masked_line, re.IGNORECASE):
+            m_str, y_str = _normalize_month(m.group(1)), m.group(2)
             for fmt in ('%b %Y', '%B %Y'):
                 try:
                     parsed = datetime.strptime(f"{m_str} {y_str}", fmt)
@@ -277,7 +338,7 @@ def _extract_dates_from_text(text: str, today: datetime) -> List[datetime]:
                     pass
 
         # 8. ISO Month-Year: YYYY-MM (e.g. 2025-03)
-        for m in re.finditer(r'(?<!\d)(20\d{2})-(\d{2})(?![-\d])', line):
+        for m in re.finditer(r'(?<!\d)(20\d{2})-(\d{2})(?![-\d])', masked_line):
             try:
                 y, mon = int(m.group(1)), int(m.group(2))
                 if 1 <= mon <= 12:
@@ -291,7 +352,7 @@ def _extract_dates_from_text(text: str, today: datetime) -> List[datetime]:
                 pass
 
         # 9. Korean Month-Year: YYYY년 MM월
-        for m in re.finditer(r'(20\d{2})[ \t]*년[ \t]*(\d{1,2})[ \t]*월(?![ \t]*\d{1,2}[ \t]*일)', line):
+        for m in re.finditer(r'(20\d{2})[ \t]*년[ \t]*(\d{1,2})[ \t]*월(?![ \t]*\d{1,2}[ \t]*일)', masked_line):
             try:
                 y, mon = int(m.group(1)), int(m.group(2))
                 if 1 <= mon <= 12:
@@ -357,6 +418,39 @@ def _prune_non_activity_nodes(soup: BeautifulSoup) -> None:
         if el.parent is not None:
             el.decompose()
 
+    # Remove <section> containers dedicated to upcoming or canceled activity
+    # (e.g. Hilton's "<section><p>Upcoming activity</p>...</section>").
+    sections_to_remove = []
+    for sec in soup.find_all("section"):
+        direct_headings = [
+            ch for ch in sec.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p"], recursive=False)
+            if re.sub(r'\s+', ' ', ch.get_text(" ", strip=True)).strip()
+        ]
+        if not direct_headings:
+            continue
+        first_text = re.sub(r'\s+', ' ', direct_headings[0].get_text(" ", strip=True)).strip()
+        if _NON_ACTIVITY_SECTION_HEADING_RE.match(first_text):
+            has_qualifying_heading = any(
+                _ACTIVITY_HEADING_RE.match(re.sub(r'\s+', ' ', h.get_text(" ", strip=True)).strip())
+                for h in direct_headings[1:]
+            )
+            if not has_qualifying_heading:
+                sections_to_remove.append(sec)
+    for sec in sections_to_remove:
+        if sec.parent is not None:
+            sec.decompose()
+
+
+def _container_has_structured_records(el: Tag) -> bool:
+    """True when ``el`` contains list, table, article, or explicit row/card children."""
+    if el.find(["table", "ul", "ol", "article"]):
+        return True
+    for child in el.find_all(True):
+        blob = _element_attr_blob(child)
+        if blob and _ACTIVITY_RECORD_ATTR_RE.search(blob):
+            return True
+    return False
+
 
 def _find_activity_scopes(soup: BeautifulSoup) -> List[Tag]:
     """Locate DOM containers dedicated to account activity / past stays."""
@@ -369,23 +463,43 @@ def _find_activity_scopes(soup: BeautifulSoup) -> List[Tag]:
         if blob and _ACTIVITY_CONTAINER_RE.search(blob):
             scopes.append(el)
 
-    for heading in soup.find_all(["h1", "h2", "h3", "h4"]):
+    for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p"]):
         h_text = re.sub(r'\s+', ' ', heading.get_text(" ", strip=True)).strip()
-        if _ACTIVITY_HEADING_RE.match(h_text):
-            parent = heading.parent
-            if isinstance(parent, Tag) and parent.name not in ("html", "body", "main", "[document]"):
-                scopes.append(parent)
+        if not h_text or len(h_text) > 60:
+            continue
+        if not _ACTIVITY_HEADING_RE.match(h_text):
+            continue
+        parent = heading.parent
+        if not isinstance(parent, Tag) or parent.name in ("html", "body", "main", "[document]"):
+            continue
+        if heading.name == "p":
+            # Only treat a <p> as a section title when it introduces a <section>
+            # or a container holding structured activity records (e.g. Hilton's
+            # "<section><p class='font-bold'>Previous activity</p>...</section>").
+            if parent.name != "section" and not _container_has_structured_records(parent):
+                continue
+        elif heading.name == "h1":
+            # Avoid letting a top-of-page hero banner (e.g. Hilton's
+            # "<div class='container-fluid'><h1>Activity</h1><div data-testid='userInfo'>...</div></div>")
+            # masquerade as the activity list container.
+            if not _container_has_structured_records(parent):
+                continue
+        scopes.append(parent)
 
     for table in soup.find_all("table"):
         thead = table.find("thead")
         if thead:
             thead_text = thead.get_text(" ", strip=True)
-            if re.search(r'\b(?:points?|miles?|activity|stay|stays|transaction|earned|redeemed)\b|포인트|활동|적립', thead_text, re.IGNORECASE):
+            if re.search(
+                r'\b(?:points?|miles?|activit(?:y|ies)|stay|stays|transaction|'
+                r'earned|earnings?|redeemed|posted)\b|포인트|활동|적립',
+                thead_text,
+                re.IGNORECASE,
+            ):
                 scopes.append(table)
 
-    # Deduplicate: drop any scope that is an ancestor of another (more specific)
-    # container only if they are identical; keep outermost distinct activity sections
-    # so we don't scan the same record twice.
+    # Deduplicate: keep outermost distinct activity sections so we don't scan
+    # the same record twice.
     deduped: List[Tag] = []
     for candidate in scopes:
         if any(candidate is existing or existing in candidate.parents for existing in deduped):
@@ -416,6 +530,211 @@ def _extract_dates_from_record_lines(
     return _extract_dates_from_text(kept_text, today)
 
 
+def _extract_dates_from_record_element(
+    el: Tag,
+    lines: List[str],
+    today: datetime,
+    qualifying_re: re.Pattern,
+    require_qualifying_text: bool,
+) -> List[datetime]:
+    """Extract valid activity dates from a record element's visible text, with
+    an ``aria-label`` fallback when the card omits the year from visible text
+    (e.g. Hilton's stayDetailsRow ``linkA11y`` / ``fullA11yDate`` labels).
+    """
+    if not lines:
+        return []
+    full_text = "\n".join(lines)
+    if _SKIP_RECORD_RE.search(full_text):
+        return []
+    kept_lines = [ln for ln in lines if not _SKIP_LINE_RE.search(ln)]
+    if not kept_lines:
+        return []
+    kept_text = "\n".join(kept_lines)
+    if require_qualifying_text and not qualifying_re.search(kept_text):
+        return []
+
+    found = _extract_dates_from_text(kept_text, today)
+    if found:
+        return found
+
+    # Fallback: check aria-label attributes inside this already-validated record
+    # (never href/src/scripts).
+    aria_labels: List[str] = []
+    for node in [el] + el.find_all(attrs={"aria-label": True}):
+        label = (node.get("aria-label") or "").strip()
+        if not label or _URL_RE.search(label):
+            continue
+        if _SKIP_RECORD_RE.search(label) or _SKIP_LINE_RE.search(label):
+            continue
+        aria_labels.append(label)
+    if aria_labels:
+        return _extract_dates_from_text("\n".join(aria_labels), today)
+    return []
+
+
+def _enclosing_single_card_disqualified(el: Tag, root: Tag, today: datetime) -> bool:
+    """Return True if ``el`` sits inside a single-record card ancestor (within
+    ``root``) that carries a row-level disqualifier such as ``Canceled stay``
+    or ``Upcoming stay`` in a sibling column.
+
+    Stops walking upward as soon as an ancestor holds multiple distinct
+    date-bearing children (a multi-record list/section) so one canceled row
+    never disqualifies a valid sibling row.
+    """
+    curr = el.parent
+    while isinstance(curr, Tag) and curr is not root:
+        lines = _collect_visible_lines(curr)
+        text = "\n".join(lines)
+        if len(text) > 1000:
+            break
+        # Count direct child subtrees that contain any date; >1 means we have
+        # reached a list/container holding multiple records.
+        dated_children = 0
+        for ch in curr.find_all(recursive=False):
+            if isinstance(ch, Tag):
+                ch_text = "\n".join(_collect_visible_lines(ch))
+                if ch_text and _extract_dates_from_text(ch_text, today):
+                    dated_children += 1
+                    if dated_children > 1:
+                        return False
+        if _ROW_DISQUALIFY_RE.search(text):
+            return True
+        curr = curr.parent
+    return False
+
+
+def _extract_from_roots(
+    roots: List[Tag],
+    in_explicit_scope: bool,
+    today: datetime,
+    q_re: re.Pattern,
+) -> List[datetime]:
+    dates: List[datetime] = []
+
+    for root in roots:
+        # 1. Inspect explicit semantic record elements (<tr>, <li>, <article>)
+        semantic_records: List[Tag] = []
+        for el in root.find_all(["tr", "li", "article"]):
+            if el.name == "tr" and el.find_parent("thead"):
+                continue
+            if el.name in ("li", "article") and el.find(["li", "article"]):
+                continue
+            semantic_records.append(el)
+
+        for rec in semantic_records:
+            lines = _collect_visible_lines(rec)
+            rec_text = "\n".join(lines)
+            if len(rec_text) > 1000:
+                continue
+            dates.extend(
+                _extract_dates_from_record_element(
+                    rec, lines, today, q_re, require_qualifying_text=not in_explicit_scope
+                )
+            )
+
+        # 2. Inspect explicit row/card <div> containers atomically (e.g. Hilton's
+        #    <div data-testid="other-row-..."> or <div class="stay-card">), so
+        #    a 2-column canceled row is rejected as a whole rather than letting
+        #    its date column pass independently.
+        explicit_row_divs: List[Tag] = []
+        candidates_for_rows: List[Tag] = []
+        if root.name == "div" and not root.find(["tr", "li", "article"]):
+            candidates_for_rows.append(root)
+        for el in root.find_all("div"):
+            if el.find_parent(["tr", "li", "article"]):
+                continue
+            if el.find(["tr", "li", "article"]):
+                continue
+            candidates_for_rows.append(el)
+
+        for el in candidates_for_rows:
+            blob = _element_attr_blob(el)
+            if not (blob and _ACTIVITY_RECORD_ATTR_RE.search(blob)):
+                continue
+            has_nested_row = any(
+                _ACTIVITY_RECORD_ATTR_RE.search(_element_attr_blob(desc))
+                for desc in el.find_all("div")
+                if _element_attr_blob(desc)
+            )
+            if has_nested_row:
+                continue
+            explicit_row_divs.append(el)
+
+        for row_el in explicit_row_divs:
+            lines = _collect_visible_lines(row_el)
+            rec_text = "\n".join(lines)
+            if not rec_text or len(rec_text) > 1000:
+                continue
+            dates.extend(
+                _extract_dates_from_record_element(
+                    row_el,
+                    lines,
+                    today,
+                    q_re,
+                    require_qualifying_text=not in_explicit_scope,
+                )
+            )
+
+        explicit_row_set = set(explicit_row_divs)
+
+        # 3. Inspect remaining compact <div> / <p> cards not covered by semantic
+        #    records or explicit row containers.
+        card_candidates: List[Tag] = []
+        if (
+            in_explicit_scope
+            and root.name in ("div", "p")
+            and root not in explicit_row_set
+            and not root.find(["tr", "li", "article", "div", "p"])
+        ):
+            card_candidates.append(root)
+        for el in root.find_all(["div", "p"]):
+            if el in explicit_row_set:
+                continue
+            if el.find_parent(["tr", "li", "article"]):
+                continue
+            if el.find(["tr", "li", "article"]):
+                continue
+            if any(p in explicit_row_set for p in el.parents):
+                continue
+            if any(r in el.descendants for r in explicit_row_divs):
+                continue
+            card_candidates.append(el)
+
+        # Process innermost containers first so we pick individual activity cards
+        # rather than large outer wrappers.
+        accepted_cards: List[Tag] = []
+        for el in reversed(card_candidates):
+            if any(el in child.parents for child in accepted_cards):
+                continue
+            lines = _collect_visible_lines(el)
+            rec_text = "\n".join(lines)
+            if not rec_text or len(rec_text) > 600:
+                continue
+            if _enclosing_single_card_disqualified(el, root, today):
+                continue
+            found = _extract_dates_from_record_element(
+                el,
+                lines,
+                today,
+                q_re,
+                require_qualifying_text=True,
+            )
+            if found:
+                dates.extend(found)
+                accepted_cards.append(el)
+
+        # 4. Bare text fallback only when the scope contains no structured record tags
+        if not dates and not semantic_records and not explicit_row_divs and not card_candidates:
+            for line in _collect_visible_lines(root):
+                dates.extend(
+                    _extract_dates_from_record_lines(
+                        [line], today, q_re, require_qualifying_text=True
+                    )
+                )
+
+    return dates
+
+
 def extract_latest_activity_date(
     html: str,
     today: Optional[datetime] = None,
@@ -437,74 +756,15 @@ def extract_latest_activity_date(
     _prune_non_activity_nodes(soup)
 
     explicit_scopes = _find_activity_scopes(soup)
-    in_explicit_scope = bool(explicit_scopes)
-    roots = explicit_scopes if in_explicit_scope else [soup.find("main") or soup.find("body") or soup]
-
     dates: List[datetime] = []
+    if explicit_scopes:
+        dates = _extract_from_roots(explicit_scopes, True, today, q_re)
 
-    for root in roots:
-        # 1. Inspect explicit semantic record elements (<tr>, <li>, <article>)
-        semantic_records: List[Tag] = []
-        for el in root.find_all(["tr", "li", "article"]):
-            if el.name == "tr" and el.find_parent("thead"):
-                continue
-            if el.name in ("li", "article") and el.find(["li", "article"]):
-                continue
-            semantic_records.append(el)
-
-        for rec in semantic_records:
-            lines = _collect_visible_lines(rec)
-            rec_text = "\n".join(lines)
-            if len(rec_text) > 1000:
-                continue
-            dates.extend(
-                _extract_dates_from_record_lines(
-                    lines, today, q_re, require_qualifying_text=not in_explicit_scope
-                )
-            )
-
-        # 2. Inspect compact <div> / <p> cards not already covered by semantic records
-        card_candidates: List[Tag] = []
-        if in_explicit_scope and root.name in ("div", "p") and not root.find(["tr", "li", "article", "div", "p"]):
-            card_candidates.append(root)
-        for el in root.find_all(["div", "p"]):
-            if el.find_parent(["tr", "li", "article"]):
-                continue
-            if el.find(["tr", "li", "article"]):
-                continue
-            card_candidates.append(el)
-
-        # Process innermost containers first so we pick individual activity cards
-        # rather than large outer wrappers.
-        accepted_cards: List[Tag] = []
-        for el in reversed(card_candidates):
-            if any(el in child.parents for child in accepted_cards):
-                continue
-            lines = _collect_visible_lines(el)
-            rec_text = "\n".join(lines)
-            if not rec_text or len(rec_text) > 600:
-                continue
-            blob = _element_attr_blob(el)
-            is_explicit_item = in_explicit_scope and bool(
-                blob and _ACTIVITY_RECORD_ATTR_RE.search(blob)
-            )
-            found = _extract_dates_from_record_lines(
-                lines,
-                today,
-                q_re,
-                require_qualifying_text=not is_explicit_item,
-            )
-            if found:
-                dates.extend(found)
-                accepted_cards.append(el)
-
-        # 3. Bare text fallback only when the scope contains no structured record tags
-        if not dates and not semantic_records and not card_candidates:
-            for line in _collect_visible_lines(root):
-                dates.extend(
-                    _extract_dates_from_record_lines(
-                        [line], today, q_re, require_qualifying_text=True
-                    )
-                )
+    # Fall back to scanning <main>/<body> with strict qualifying-text checks
+    # if explicit scopes yielded nothing (e.g. a page whose hero banner matched
+    # an activity heading while the real rows live in a separate unmarked section).
+    if not dates:
+        fallback_root = soup.find("main") or soup.find("body") or soup
+        dates = _extract_from_roots([fallback_root], False, today, q_re)
 
     return max(dates) if dates else None
