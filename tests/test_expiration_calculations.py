@@ -1111,7 +1111,7 @@ class TestAlaskaActivityDateParsing(unittest.TestCase):
                   <div class="page-content">
                     <nav aria-label="breadcrumb">Account &gt; Points activity</nav>
                     <div class="filter-bar">
-                      <button type="button">Last 24 months</button>
+                      <button class="pa-time-menu__trigger" aria-haspopup="menu" data-testid="time-menu" type="button">Last 24 months</button>
                       <button type="button">Filter</button>
                     </div>
                     {body_markup}
@@ -1179,6 +1179,20 @@ class TestAlaskaActivityDateParsing(unittest.TestCase):
                     <tr><td>Jan 9, 2025</td><td>HawaiianMiles Transfer</td><td>+5,000</td></tr>
                   </tbody>
                 </table>
+                """,
+            ),
+            (
+                "BEM pa-group card with standalone Redeemable label",
+                """
+                <div class="pa-list">
+                  <div class="pa-group">
+                    <div class="pa-group__date">Jan 9, 2025</div>
+                    <div class="pa-item">
+                      <div class="pa-item__title">Seattle to San Francisco</div>
+                      <div class="pa-item__points"><span>1,250</span><span>Redeemable</span></div>
+                    </div>
+                  </div>
+                </div>
                 """,
             ),
         ]
@@ -1472,6 +1486,214 @@ class TestAlaskaActivityDateParsing(unittest.TestCase):
 
         acct.has_exemption = True
         self.assertIsNone(_compute_expiration(acct, data_fetch))
+
+    def test_alaska_execute_script_payloads_have_explicit_return_and_handle_live_menu(self):
+        """Issue #84 v1.4.6-rc.2 regression: Selenium execute_script requires a top-level
+        `return` to send values back to Python, and Alaska's live timeframe button
+        (<button class="pa-time-menu__trigger" aria-haspopup="menu" data-testid="time-menu">
+        Last 3 months</button>) opens menuitemradio options."""
+        import json
+        import shutil
+        import subprocess
+        from unittest.mock import MagicMock
+
+        plugin = self._get_plugin()
+        captured_scripts = []
+
+        sb = MagicMock()
+
+        def _capture(script, *args, **kwargs):
+            captured_scripts.append(script)
+            if len(captured_scripts) == 2:
+                return "opened"
+            if len(captured_scripts) == 3:
+                return True
+            return ""
+
+        sb.execute_script.side_effect = _capture
+        plugin._extract_shadow_dom_html(sb)
+        self.assertTrue(plugin._select_24_month_window(sb))
+
+        self.assertEqual(len(captured_scripts), 3)
+        shadow_script, open_script, click_script = captured_scripts
+        for idx, sc in enumerate(captured_scripts):
+            self.assertTrue(
+                sc.lstrip().startswith("return "),
+                f"Alaska execute_script payload #{idx} must start with 'return ' so WebDriver returns its value",
+            )
+        self.assertIn("time-menu", open_script)
+        self.assertIn("menuitemradio", click_script)
+        self.assertIn("menuitemcheckbox", click_script)
+
+        # When Node.js is available, execute the exact scripts via `new Function(...)`
+        # (matching Selenium WebDriver's execute_script wrapper) against simulated DOMs.
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_harness = r"""
+            const [shadowScript, openScript, clickScript] = JSON.parse(process.argv[1]);
+            function runSelenium(script, env) {
+              const fn = new Function('document', 'window', 'Event', 'PointerEvent', 'MouseEvent', script);
+              return fn(env.document, env.window, env.Event, env.PointerEvent, env.MouseEvent);
+            }
+            class FakeEvent { constructor(type, opts) { this.type = type; this.opts = opts; } }
+            function makeEl(tag, attrs = {}, opts = {}) {
+              const el = {
+                nodeType: 1,
+                tagName: tag.toUpperCase(),
+                attrs: { ...attrs },
+                hidden: !!opts.hidden,
+                display: opts.display || 'block',
+                visible: opts.visible !== undefined ? opts.visible : !opts.hidden,
+                innerText: opts.text || '',
+                textContent: opts.text || '',
+                childNodes: opts.childNodes || [],
+                shadowRoot: opts.shadowRoot || null,
+                options: opts.options || null,
+                value: opts.value || '',
+                clicked: 0,
+                events: [],
+                parent: null,
+                getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+                setAttribute(k, v) { this.attrs[k] = String(v); },
+                hasAttribute(k) { return k in this.attrs; },
+                getClientRects() { return this.visible ? [{width: 100, height: 30}] : []; },
+                focus() {},
+                click() { this.clicked++; if (opts.onClick) opts.onClick(this); },
+                dispatchEvent(ev) { this.events.push(ev.type); if (opts.onEvent) opts.onEvent(this, ev); },
+                closest(sel) {
+                  let cur = this;
+                  while (cur) {
+                    if (sel.includes('[role="menu"]') && cur.attrs.role === 'menu') return cur;
+                    if (sel.includes('[role="listbox"]') && cur.attrs.role === 'listbox') return cur;
+                    if (sel.includes('time-menu') && (cur.attrs.class || '').includes('time-menu')) return cur;
+                    cur = cur.parent;
+                  }
+                  return null;
+                },
+                querySelectorAll(sel) {
+                  if (sel !== '*') return [];
+                  const out = [];
+                  (function walk(node) {
+                    for (const c of (node.childNodes || [])) {
+                      if (c.nodeType === 1) { out.push(c); walk(c); }
+                    }
+                  })(this);
+                  return out;
+                },
+                querySelector(sel) {
+                  return this.querySelectorAll('*').find(c =>
+                    (sel.includes('button') && c.tagName === 'BUTTON') ||
+                    (sel.includes('main') && c.tagName === 'MAIN')
+                  ) || null;
+                }
+              };
+              for (const c of el.childNodes) { if (c && typeof c === 'object') c.parent = el; }
+              return el;
+            }
+            function makeEnv(rootChildren) {
+              const body = makeEl('body', {}, { childNodes: rootChildren });
+              return {
+                document: {
+                  body,
+                  querySelectorAll: (s) => body.querySelectorAll(s),
+                  querySelector: (s) => body.querySelector(s),
+                },
+                window: { getComputedStyle: (el) => ({ display: el.display, visibility: el.visible ? 'visible' : 'hidden' }) },
+                Event: FakeEvent,
+                PointerEvent: FakeEvent,
+                MouseEvent: FakeEvent,
+              };
+            }
+
+            // 1. Live pa-time-menu__trigger + hidden menuitemradio option already in DOM
+            const opt3 = makeEl('div', { role: 'menuitemradio' }, { text: 'Last 3 months', visible: false, hidden: true });
+            const opt24 = makeEl('div', { role: 'menuitemradio' }, { text: 'Last 24 months', visible: false, hidden: true });
+            const menu = makeEl('div', { role: 'menu', class: 'pa-time-menu__list' }, { childNodes: [opt3, opt24], visible: false, hidden: true });
+            const trigger = makeEl('button', { class: 'pa-time-menu__trigger', 'aria-haspopup': 'menu', 'data-testid': 'time-menu', 'aria-expanded': 'false' }, {
+              text: 'Last 3 months',
+              onClick(self) {
+                self.setAttribute('aria-expanded', 'true');
+                for (const x of [menu, opt3, opt24]) { x.hidden = false; x.visible = true; }
+              }
+            });
+            const env1 = makeEnv([trigger, menu]);
+            if (runSelenium(openScript, env1) !== 'opened' || trigger.clicked !== 1) {
+              throw new Error('Failed to open live pa-time-menu trigger');
+            }
+            if (runSelenium(clickScript, env1) !== true || opt24.clicked !== 1) {
+              throw new Error('Failed to click menuitemradio Last 24 months');
+            }
+
+            // 2. Hidden button[role=menuitemradio] must not cause false already_selected
+            const hiddenOptBtn = makeEl('button', { role: 'menuitemradio' }, { text: 'Last 24 months', visible: false, hidden: true });
+            const plainBtn = makeEl('button', {}, { text: 'Last 3 months', visible: true });
+            const env2 = makeEnv([plainBtn, hiddenOptBtn]);
+            if (runSelenium(openScript, env2) !== 'opened' || plainBtn.clicked !== 1) {
+              throw new Error('Hidden menuitemradio button falsely blocked trigger click');
+            }
+
+            // 3. Already-selected trigger returns already_selected
+            const trigger24 = makeEl('button', { class: 'pa-time-menu__trigger', 'aria-haspopup': 'menu', 'data-testid': 'time-menu' }, { text: 'Last 24 months' });
+            if (runSelenium(openScript, makeEnv([trigger24])) !== 'already_selected') {
+              throw new Error('Expected already_selected when trigger shows Last 24 months');
+            }
+
+            // 4. Shadow DOM serializer returns string with slotted content and no href
+            const slotted = makeEl('div', { class: 'card' }, { childNodes: [{ nodeType: 3, nodeValue: 'Jan 9, 2025 Alaska Airlines +1,250 points' }] });
+            const link = makeEl('a', { href: 'https://www.alaskaair.com/book?date=2026-12-19' }, { childNodes: [{ nodeType: 3, nodeValue: 'Book' }] });
+            const slot = makeEl('slot', {}, {});
+            slot.assignedNodes = () => [slotted, link];
+            const comp = makeEl('atmos-points-activity', {}, { shadowRoot: makeEl('div', {}, { childNodes: [slot] }), childNodes: [slotted, link] });
+            const htmlOut = runSelenium(shadowScript, makeEnv([makeEl('main', {}, { childNodes: [comp] })]));
+            if (typeof htmlOut !== 'string' || !htmlOut.includes('Jan 9, 2025') || htmlOut.includes('2026-12-19')) {
+              throw new Error('Shadow DOM script returned unexpected output: ' + htmlOut);
+            }
+            """
+            proc = subprocess.run(
+                [node_bin, "-e", js_harness, json.dumps(captured_scripts)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"Node JS harness failed:\n{proc.stderr}")
+
+    def test_alaska_fetch_last_activity_captures_hydrated_debug_snapshots(self):
+        """Debug snapshots are saved after the React Points activity page hydrates
+        (both initially and after expanding to Last 24 months), not only on sb.open()."""
+        from unittest.mock import MagicMock, patch
+
+        plugin = self._get_plugin()
+        empty_3m_html = """
+        <html><body><main>
+          <h1>Points activity</h1>
+          <button class="pa-time-menu__trigger" aria-haspopup="menu" data-testid="time-menu">Last 3 months</button>
+          <p>You have no points activity in the last 3 months.</p>
+        </main></body></html>
+        """
+        loaded_24m_html = """
+        <html><body><main>
+          <h1>Points activity</h1>
+          <button class="pa-time-menu__trigger" aria-haspopup="menu" data-testid="time-menu">Last 24 months</button>
+          <div class="card">
+            <div>Jan 9, 2025</div>
+            <div>Alaska Airlines Flight · +1,250 points</div>
+          </div>
+        </main></body></html>
+        """
+
+        sb = MagicMock()
+        sb.is_element_visible.return_value = False
+        sb.get_current_url.return_value = plugin.activity_url
+        sb.get_page_source.side_effect = [empty_3m_html, loaded_24m_html]
+        sb.execute_script.side_effect = ["", "opened", True]
+
+        with patch("core.debug_logger.save_snapshot") as mock_snap:
+            result = plugin._fetch_last_activity_date(sb)
+
+        self.assertEqual(result, datetime(2025, 1, 9))
+        snapshot_names = [call.args[1] for call in mock_snap.call_args_list]
+        self.assertIn("alaska_activity_initial", snapshot_names)
+        self.assertIn("alaska_activity_24m", snapshot_names)
 
 
 class TestFormatTimeRemaining(unittest.TestCase):
